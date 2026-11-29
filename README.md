@@ -13,7 +13,7 @@ A Python-based player and session editor with a `customtkinter` graphical interf
 If you are running on Linux, `sounddevice` and `soundfile` typically require system-level PortAudio and libsndfile libraries (example for Debian/Ubuntu):
 
 ```bash
-sudo apt update && sudo apt install -y libportaudio2 libsndfile1
+sudo apt update && sudo apt install -y python3-tk libportaudio2 libsndfile1
 ```
 
 ### 2. Install Python Dependencies
