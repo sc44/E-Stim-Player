@@ -2,8 +2,8 @@
 
 A Python-based player and session editor with a `customtkinter` graphical interface for playing and synthesizing audio and stimulation sessions, as well as exporting to `.flac`.
 
-![alt text](https://github.com/sc44/E-Stim-Player/blob/main/E-Stim-Player.png)
-![alt text](https://github.com/sc44/E-Stim-Player/blob/main/E-Stim-Player_1.png)
+![alt text](https://github.com/sc44/E-Stim-Player/blob/main/e-stim_1.png)
+![alt text](https://github.com/sc44/E-Stim-Player/blob/main/e-stim_2.png)
 
 
 ## Requirements and Installation
