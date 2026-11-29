@@ -21,7 +21,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "1.1"
+APP_VERSION = "1.3"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -29,8 +29,13 @@ LANGUAGE_LABELS = {"en": "English", "de": "Deutsch"}
 LABEL_TO_LANGUAGE = {v: k for k, v in LANGUAGE_LABELS.items()}
 
 DEFAULT_SAMPLE_RATE = 44100
-BLOCKSIZE = 4048
-FLAC_METER_SCALE = 0.55
+BLOCKSIZE = 2048
+FLAC_METER_SCALE = 0.5
+WAV_METER_SCALE = 0.5
+OGG_METER_SCALE = 0.5
+ALASS2_METER_SCALE = 1.99
+SMRTSTM4_METER_SCALE = 1.99
+DEFAULT_AUDIO_METER_SCALE = 0.5
 AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
@@ -61,6 +66,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "loop_track": "Track",
         "loop_session": "Session",
         "tracks_label": "Tracks",
+        "session_progress_label": "Session Progress:",
+        "track_progress_label": "Track Progress:",
         "status_ready": "Ready",
         "status_paused": "Paused",
         "status_stopped": "Stopped",
@@ -117,6 +124,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_master_vol": "Master Volume (%):",
         "settings_export_vol": "Export Volume (%):",
         "settings_language": "Language:",
+        "settings_track_start": "Track Start:",
+        "settings_track_start_double": "Double Click",
+        "settings_track_start_single": "Single Click",
         "settings_file_info": "File: {path}",
         "settings_btn_current_size": "Current Size",
         "settings_btn_save": "Save",
@@ -141,6 +151,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_bf": "Base Freq (bf, Hz):",
         "creator_vol": "Volume (vol):",
         "creator_volc": "Vol Slope (volc):",
+        "creator_vol_ramp": "Ramp to Vol 100 (s):",
         "creator_ton": "Gate On (t_on, s):",
         "creator_toff": "Gate Off (t_off, s):",
         "creator_bfm_act": "BFM Active",
@@ -180,6 +191,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "loop_track": "Track",
         "loop_session": "Session",
         "tracks_label": "Tracks",
+        "session_progress_label": "Session-Fortschritt:",
+        "track_progress_label": "Track-Fortschritt:",
         "status_ready": "Bereit",
         "status_paused": "Pausiert",
         "status_stopped": "Gestoppt",
@@ -236,6 +249,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_master_vol": "Master-Volumen (%):",
         "settings_export_vol": "Export-Lautstärke (%):",
         "settings_language": "Sprache:",
+        "settings_track_start": "Track-Start:",
+        "settings_track_start_double": "Doppelklick",
+        "settings_track_start_single": "Einfachklick",
         "settings_file_info": "Datei: {path}",
         "settings_btn_current_size": "Aktuelle Größe",
         "settings_btn_save": "Speichern",
@@ -260,6 +276,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_bf": "Grundfrequenz (bf, Hz):",
         "creator_vol": "Lautstärke (vol):",
         "creator_volc": "Vol-Anstieg (volc):",
+        "creator_vol_ramp": "Hochlauf auf Vol 100 (s):",
         "creator_ton": "Gate An (t_on, s):",
         "creator_toff": "Gate Aus (t_off, s):",
         "creator_bfm_act": "BFM aktiv",
@@ -273,6 +290,23 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Bitte einen Session-Namen eingeben.",
     },
 }
+
+
+def _get_meter_scale_for_path(filepath: Optional[str]) -> float:
+    if not filepath:
+        return DEFAULT_AUDIO_METER_SCALE
+    ext = os.path.splitext(filepath)[1].lower()
+    if ext == ".flac":
+        return FLAC_METER_SCALE
+    if ext == ".wav":
+        return WAV_METER_SCALE
+    if ext == ".ogg":
+        return OGG_METER_SCALE
+    if ext == ".alass2":
+        return ALASS2_METER_SCALE
+    if ext == ".smrtstm4":
+        return SMRTSTM4_METER_SCALE
+    return DEFAULT_AUDIO_METER_SCALE
 
 
 def tr_text(lang: str, key: str, **kwargs) -> str:
@@ -398,6 +432,8 @@ def parse_german_float(value: Optional[str], default: float = 0.0) -> float:
 def parse_bool(value: Optional[str], default: bool = False) -> bool:
     if value is None:
         return default
+    if isinstance(value, bool):
+        return value
     return str(value).strip().lower() in ("true", "1", "yes", "t")
 
 
@@ -432,11 +468,13 @@ def load_settings(
     default_export_vol_pct: Optional[int] = None,
     default_creator_width: int = 860,
     default_creator_height: int = 620,
+    default_start_on_double_click: bool = True,
 ) -> dict:
     norm_default_loop = _normalize_loop_key(default_loop_mode, "off")
     norm_default_lang = default_language if default_language in VALID_LANGUAGES else "en"
     c_w_def = max(740, _to_int(default_creator_width, 860))
     c_h_def = max(520, _to_int(default_creator_height, 620))
+    double_click_def = bool(default_start_on_double_click)
     fallback = {
         "window_width": default_width,
         "window_height": default_height,
@@ -445,11 +483,12 @@ def load_settings(
         "pan": max(-1.0, min(1.0, _to_float(default_pan, 0.0))),
         "loop_mode": norm_default_loop,
         "last_session": default_last_session,
-        "last_track_idx": max(0, int(default_last_track_idx)),
+        "last_track_idx": 0,
         "language": norm_default_lang,
         "export_vol_pct": default_export_vol_pct,
         "creator_width": c_w_def,
         "creator_height": c_h_def,
+        "start_on_double_click": double_click_def,
     }
     path = get_settings_path()
     if not os.path.exists(path):
@@ -480,11 +519,11 @@ def load_settings(
             abs_sess = os.path.abspath(raw_session.strip())
             if os.path.isfile(abs_sess):
                 last_session = abs_sess
-        track_idx = max(0, _to_int(data.get("last_track_idx", default_last_track_idx), default_last_track_idx))
         raw_exp_pct = data.get("export_vol_pct", default_export_vol_pct)
         export_vol_pct: Optional[int] = None
         if raw_exp_pct is not None and not isinstance(raw_exp_pct, bool):
             export_vol_pct = max(0, min(200, _to_int(raw_exp_pct, 70)))
+        start_on_double_click = parse_bool(data.get("start_on_double_click"), double_click_def)
         return {
             "window_width": w,
             "window_height": h,
@@ -493,11 +532,12 @@ def load_settings(
             "pan": pan,
             "loop_mode": loop_mode,
             "last_session": last_session,
-            "last_track_idx": track_idx,
+            "last_track_idx": 0,
             "language": language,
             "export_vol_pct": export_vol_pct,
             "creator_width": c_w,
             "creator_height": c_h,
+            "start_on_double_click": start_on_double_click,
         }
     except Exception:
         return fallback
@@ -516,6 +556,7 @@ def save_settings(
     export_vol_pct: Optional[int] = None,
     creator_width: int = 860,
     creator_height: int = 620,
+    start_on_double_click: bool = True,
 ) -> str:
     path = get_settings_path()
     valid_mode = _normalize_loop_key(loop_mode, "off")
@@ -543,6 +584,7 @@ def save_settings(
         "export_vol_pct": exp_pct_val,
         "creator_width": safe_cw,
         "creator_height": safe_ch,
+        "start_on_double_click": bool(start_on_double_click),
     }
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)
@@ -555,6 +597,7 @@ class SubtrackConfig:
     bf: Optional[float] = None
     vol: float = 0.0
     vol_c: float = 0.0
+    vol_ramp_sec: float = 0.0
     t_on: Optional[float] = None
     t_off: Optional[float] = None
     t_att: float = 0.0
@@ -584,6 +627,7 @@ class SessionConfig:
     creator: str = "SmartStim"
     creation: str = ""
     modification: str = ""
+    meter_scale: float = DEFAULT_AUDIO_METER_SCALE
 
 
 def _fmt_num(val: float) -> str:
@@ -629,6 +673,8 @@ def format_sexp_session(session: SessionConfig) -> str:
             lines.append(f"  :vol {_fmt_num(vol_sexp)}")
             if abs(_to_float(st.vol_c, 0.0)) > 1e-9:
                 lines.append(f"  :volc {_fmt_num(_to_float(st.vol_c, 0.0))}")
+            if _to_float(st.vol_ramp_sec, 0.0) > 0.0:
+                lines.append(f"  :vol_ramp {_fmt_num(_to_float(st.vol_ramp_sec, 0.0))}")
             if st.t_on is not None and _to_float(st.t_on, 0.0) > 0.0:
                 lines.append(f"  :t_on {_fmt_num(_to_float(st.t_on, 0.0))}")
             if st.t_off is not None and _to_float(st.t_off, 0.0) > 0.0:
@@ -709,6 +755,7 @@ def load_single_audio_file(filepath: str) -> SessionConfig:
         channels=max(1, channels),
         tracks=[track],
         is_playlist=False,
+        meter_scale=_get_meter_scale_for_path(abs_fp),
     )
 
 
@@ -752,6 +799,7 @@ def load_session_xml(filepath: str) -> SessionConfig:
                             bf=bf_val,
                             vol=parse_german_float(get_tag("Vol"), 0.0),
                             vol_c=parse_german_float(get_tag("VolC"), 0.0),
+                            vol_ramp_sec=max(0.0, parse_german_float(get_tag("VolRamp"), 0.0)),
                             t_on=ton_val,
                             t_off=toff_val,
                             t_att=parse_german_float(get_tag("TAtt"), 0.0),
@@ -773,11 +821,15 @@ def load_session_xml(filepath: str) -> SessionConfig:
                 )
             )
 
+    ext_lower = os.path.splitext(filepath)[1].lower()
+    meter_scale = SMRTSTM4_METER_SCALE if ext_lower == ".smrtstm4" else _get_meter_scale_for_path(filepath)
+
     return SessionConfig(
         name=session_name,
         channels=max(1, channels),
         tracks=tracks,
         is_playlist=False,
+        meter_scale=meter_scale,
     )
 
 
@@ -923,6 +975,7 @@ def load_sexp_session(filepath: str) -> SessionConfig:
                             bf=bf_val,
                             vol=vol_val,
                             vol_c=vol_c_val,
+                            vol_ramp_sec=max(0.0, _to_float(ch_plist.get(":vol_ramp", 0.0), 0.0)),
                             t_on=ton_val,
                             t_off=toff_val,
                             t_att=_to_float(ch_plist.get(":t_att", 0.0), 0.0),
@@ -947,6 +1000,9 @@ def load_sexp_session(filepath: str) -> SessionConfig:
                 )
             )
 
+    ext_lower = os.path.splitext(filepath)[1].lower()
+    meter_scale = ALASS2_METER_SCALE if ext_lower == ".alass2" else _get_meter_scale_for_path(filepath)
+
     return SessionConfig(
         name=session_name,
         channels=max_channels,
@@ -955,6 +1011,7 @@ def load_sexp_session(filepath: str) -> SessionConfig:
         creator=creator,
         creation=creation,
         modification=modification,
+        meter_scale=meter_scale,
     )
 
 
@@ -970,7 +1027,10 @@ def load_session_or_playlist(filepath: str) -> SessionConfig:
         with open(filepath, "r", encoding="utf-8-sig", errors="replace") as f:
             head = f.read(256).lstrip()
         if head.startswith("(") and ":session_name" in head.lower():
-            return load_sexp_session(filepath)
+            sess = load_sexp_session(filepath)
+            if ext != ".alass2":
+                sess.meter_scale = ALASS2_METER_SCALE
+            return sess
     except Exception:
         pass
     return load_session_xml(filepath)
@@ -1032,6 +1092,7 @@ def load_m3u_playlist(filepath: str) -> SessionConfig:
         channels=2,
         tracks=tracks,
         is_playlist=True,
+        meter_scale=DEFAULT_AUDIO_METER_SCALE,
     )
 
 
@@ -1045,6 +1106,7 @@ class AudioFileClip:
             raise FileNotFoundError(tr_text(lang, "err_audio_not_found", path=filepath))
 
         self.is_flac = filepath.lower().endswith(".flac")
+        self.meter_scale = _get_meter_scale_for_path(filepath)
         self.target_sample_rate = max(8000, _to_int(target_sample_rate, DEFAULT_SAMPLE_RATE))
         self._file = sf.SoundFile(filepath, mode="r")
         self.source_sample_rate = (
@@ -1107,7 +1169,7 @@ class AudioFileClip:
         if self.source_sample_rate == self.target_sample_rate:
             src_to_read = safe_frames
         else:
-            src_to_read = max(1, int(np.ceil(safe_frames * self.source_sample_rate / max(1, self.source_sample_rate))))
+            src_to_read = max(1, int(np.ceil(safe_frames * self.source_sample_rate / max(1, self.target_sample_rate))))
 
         raw_chunk = self._file.read(src_to_read, dtype="float32", always_2d=True)
         self._source_cursor = min(self.total_source_frames, int(self._file.tell()))
@@ -1138,12 +1200,16 @@ class AudioFileClip:
 class SmartStimSynthesizer:
     """Synthesizes a track chunk in real time for stereo/multichannel output."""
 
-    def __init__(self, sample_rate: int = DEFAULT_SAMPLE_RATE):
+    def __init__(self, sample_rate: int = DEFAULT_SAMPLE_RATE, meter_scale: float = DEFAULT_AUDIO_METER_SCALE):
         self.sample_rate = max(8000, _to_int(sample_rate, DEFAULT_SAMPLE_RATE))
+        self.meter_scale = _to_float(meter_scale, DEFAULT_AUDIO_METER_SCALE)
         self.phases: List[float] = []
         self.bfm_phases: List[float] = []
         self.pam_phases: List[float] = []
         self.elapsed_in_track: float = 0.0
+
+    def set_meter_scale(self, meter_scale: float):
+        self.meter_scale = _to_float(meter_scale, DEFAULT_AUDIO_METER_SCALE)
 
     def reset_for_track(self, num_channels: int):
         ch_count = max(1, _to_int(num_channels, 2))
@@ -1210,8 +1276,24 @@ class SmartStimSynthesizer:
                 continue
             st = track.subtracks[ch]
             st_vol = _to_float(st.vol, 0.0)
+            vol_start_pct = st_vol * 100.0 if 0.0 < st_vol <= 1.0 else st_vol
+            vol_start_pct = max(0.0, min(100.0, vol_start_pct))
+
             st_vol_c = _to_float(st.vol_c, 0.0)
-            vol_arr = np.clip(st_vol + st_vol_c * t_arr, 0.0, 1.0)
+            ramp_sec = max(0.0, _to_float(st.vol_ramp_sec, 0.0))
+
+            if abs(st_vol_c) > 1e-9:
+                vol_pct_arr = np.clip(vol_start_pct + st_vol_c * t_arr, 0.0, 100.0)
+                vol_arr = vol_pct_arr / 100.0
+            elif ramp_sec > 0.0:
+                progress_ramp = np.clip(t_arr / ramp_sec, 0.0, 1.0)
+                vol_arr = np.clip(
+                    (vol_start_pct / 100.0) + (1.0 - (vol_start_pct / 100.0)) * progress_ramp,
+                    0.0,
+                    1.0,
+                )
+            else:
+                vol_arr = np.full(safe_frames, vol_start_pct / 100.0, dtype=np.float64)
 
             gate = np.ones(safe_frames, dtype=np.float64)
             t_on_val = _to_float(st.t_on, 0.0) if st.t_on is not None else 0.0
@@ -1492,9 +1574,9 @@ class CenterBalanceSlider(ctk.CTkCanvas):
 
 
 class StereoVuMeter(ctk.CTkFrame):
-    """Fast stereo VU meter with two CustomTkinter progress bars (L / R)."""
+    """Fast stereo VU meter with two CustomTkinter progress bars (L / R) and a 0-100 scale."""
 
-    def __init__(self, master, width: int = 230, height: int = 56, gain: float = 2.0, **kwargs):
+    def __init__(self, master, width: int = 230, height: int = 68, gain: float = 2.0, **kwargs):
         super().__init__(
             master,
             width=width,
@@ -1512,20 +1594,63 @@ class StereoVuMeter(ctk.CTkFrame):
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure((0, 1), weight=1)
+        self.grid_rowconfigure(2, weight=0)
 
         ctk.CTkLabel(self, text="L", width=18, font=ctk.CTkFont(family="Consolas", size=11, weight="bold")).grid(
-            row=0, column=0, padx=(8, 4), pady=(6, 2)
+            row=0, column=0, padx=(8, 4), pady=(5, 2)
         )
-        self.bar_left = ctk.CTkProgressBar(self, height=12, progress_color=self._left_color)
+        self.bar_left = ctk.CTkProgressBar(self, height=11, progress_color=self._left_color)
         self.bar_left.set(0.0)
-        self.bar_left.grid(row=0, column=1, padx=(0, 8), pady=(6, 2), sticky="ew")
+        self.bar_left.grid(row=0, column=1, padx=(0, 8), pady=(5, 2), sticky="ew")
 
         ctk.CTkLabel(self, text="R", width=18, font=ctk.CTkFont(family="Consolas", size=11, weight="bold")).grid(
-            row=1, column=0, padx=(8, 4), pady=(2, 6)
+            row=1, column=0, padx=(8, 4), pady=(2, 1)
         )
-        self.bar_right = ctk.CTkProgressBar(self, height=12, progress_color=self._right_color)
+        self.bar_right = ctk.CTkProgressBar(self, height=11, progress_color=self._right_color)
         self.bar_right.set(0.0)
-        self.bar_right.grid(row=1, column=1, padx=(0, 8), pady=(2, 6), sticky="ew")
+        self.bar_right.grid(row=1, column=1, padx=(0, 8), pady=(2, 1), sticky="ew")
+
+        self.scale_canvas = tk.Canvas(
+            self,
+            height=15,
+            bg="#1a1d24",
+            highlightthickness=0,
+            bd=0,
+        )
+        self.scale_canvas.grid(row=2, column=1, padx=(0, 8), pady=(0, 4), sticky="ew")
+        self.scale_canvas.bind("<Configure>", lambda _e: self._redraw_scale())
+        self.after(0, self._redraw_scale)
+
+    def _redraw_scale(self):
+        if not hasattr(self, "scale_canvas") or not self.scale_canvas.winfo_exists():
+            return
+        self.scale_canvas.delete("all")
+        w = max(20, int(self.scale_canvas.winfo_width()))
+        # Innenabstand leicht an den abgerundeten Enden der CTkProgressBar ausgerichtet
+        pad = 2.0
+        usable = max(1.0, w - 2.0 * pad)
+
+        for tick in (0, 20, 40, 60, 80, 100):
+            ratio = tick / 100.0
+            x = pad + ratio * usable
+            self.scale_canvas.create_line(x, 0, x, 4, fill="#7d8590", width=1)
+            if tick == 0:
+                anchor = "w"
+                tx = x
+            elif tick == 100:
+                anchor = "e"
+                tx = x
+            else:
+                anchor = "center"
+                tx = x
+            self.scale_canvas.create_text(
+                tx,
+                10,
+                text=str(tick),
+                fill="#9ea7b3",
+                font=("Consolas", 8),
+                anchor=anchor,
+            )
 
     @staticmethod
     def _bar_color(ratio: float) -> str:
@@ -1586,20 +1711,22 @@ class _ChannelEditorCard(ctk.CTkFrame):
         self.entry_vol = self._add_field(1, 2, "creator_vol", "80")
 
         self.entry_volc = self._add_field(2, 0, "creator_volc", "0")
-        self.entry_ton = self._add_field(2, 2, "creator_ton", "")
+        self.entry_vol_ramp = self._add_field(2, 2, "creator_vol_ramp", "0")
 
-        self.entry_toff = self._add_field(3, 0, "creator_toff", "")
+        self.entry_ton = self._add_field(3, 0, "creator_ton", "")
+        self.entry_toff = self._add_field(3, 2, "creator_toff", "")
+
         self.chk_bfm = ctk.CTkCheckBox(self, text=tr_text(lang, "creator_bfm_act"), command=self._sync_states)
-        self.chk_bfm.grid(row=3, column=2, columnspan=2, padx=10, pady=4, sticky="w")
+        self.chk_bfm.grid(row=4, column=0, columnspan=2, padx=10, pady=4, sticky="w")
 
-        self.entry_bfm_mf = self._add_field(4, 0, "creator_bfm_mf", "0.4")
-        self.entry_bfm_md = self._add_field(4, 2, "creator_bfm_md", "0.1")
+        self.entry_bfm_mf = self._add_field(5, 0, "creator_bfm_mf", "0.4")
+        self.entry_bfm_md = self._add_field(5, 2, "creator_bfm_md", "0.1")
 
         self.chk_pam = ctk.CTkCheckBox(self, text=tr_text(lang, "creator_pam_act"), command=self._sync_states)
-        self.chk_pam.grid(row=5, column=0, columnspan=2, padx=10, pady=4, sticky="w")
+        self.chk_pam.grid(row=6, column=0, columnspan=2, padx=10, pady=4, sticky="w")
 
-        self.entry_pam_mf = self._add_field(6, 0, "creator_pam_mf", "0.5")
-        self.entry_pam_md = self._add_field(6, 2, "creator_pam_md", "50")
+        self.entry_pam_mf = self._add_field(7, 0, "creator_pam_mf", "0.5")
+        self.entry_pam_md = self._add_field(7, 2, "creator_pam_md", "50")
 
     def _add_field(self, row: int, col: int, label_key: str, default_val: str) -> ctk.CTkEntry:
         ctk.CTkLabel(self, text=tr_text(self.lang, label_key), anchor="w").grid(
@@ -1631,6 +1758,7 @@ class _ChannelEditorCard(ctk.CTkFrame):
         vol_disp = raw_vol * 100.0 if 0.0 < raw_vol <= 1.0 else raw_vol
         self._set_entry(self.entry_vol, _fmt_num(vol_disp))
         self._set_entry(self.entry_volc, _fmt_num(_to_float(st.vol_c, 0.0)))
+        self._set_entry(self.entry_vol_ramp, _fmt_num(max(0.0, _to_float(st.vol_ramp_sec, 0.0))))
         self._set_entry(self.entry_ton, _fmt_num(_to_float(st.t_on, 0.0)) if st.t_on else "")
         self._set_entry(self.entry_toff, _fmt_num(_to_float(st.t_off, 0.0)) if st.t_off else "")
 
@@ -1661,6 +1789,7 @@ class _ChannelEditorCard(ctk.CTkFrame):
             bf=bf_val,
             vol=vol_norm,
             vol_c=_to_float(self.entry_volc.get().strip(), 0.0),
+            vol_ramp_sec=max(0.0, _to_float(self.entry_vol_ramp.get().strip(), 0.0)),
             t_on=_to_float(ton_txt, 0.0) if ton_txt else None,
             t_off=_to_float(toff_txt, 0.0) if toff_txt else None,
             bfm_act=bool(self.chk_bfm.get()),
@@ -1986,6 +2115,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             creator=self.entry_creator.get().strip() or "SmartStim",
             creation=now_str,
             modification=now_str,
+            meter_scale=ALASS2_METER_SCALE,
         )
 
     def _sync_form_to_raw(self):
@@ -2064,7 +2194,19 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         is_de = self.lang == "de"
         has_session_name = False
         track_count = 0
-        numeric_keys = (":bf", ":vol", ":volc", ":t_on", ":t_off", ":t_att", ":bfm_mf", ":bfm_md", ":pam_mf", ":pam_md")
+        numeric_keys = (
+            ":bf",
+            ":vol",
+            ":volc",
+            ":vol_ramp",
+            ":t_on",
+            ":t_off",
+            ":t_att",
+            ":bfm_mf",
+            ":bfm_md",
+            ":pam_mf",
+            ":pam_md",
+        )
 
         for form in forms:
             if not isinstance(form, list) or not form:
@@ -2240,6 +2382,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                                     bf=_to_float(bf_raw, 280.0) if bf_raw is not None else None,
                                     vol=_to_float(ch_plist.get(":vol", 80.0), 80.0),
                                     vol_c=_to_float(ch_plist.get(":volc", 0.0), 0.0),
+                                    vol_ramp_sec=max(0.0, _to_float(ch_plist.get(":vol_ramp", 0.0), 0.0)),
                                     t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
                                     t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
                                     t_att=_to_float(ch_plist.get(":t_att", 0.0), 0.0),
@@ -2268,6 +2411,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                 creator=creator,
                 creation=now_str,
                 modification=now_str,
+                meter_scale=ALASS2_METER_SCALE,
             )
         except Exception as exc:
             self.lbl_err.configure(text=str(exc), text_color="#e5484d")
@@ -2384,7 +2528,7 @@ class AboutDialog(ctk.CTkToplevel):
 
 
 class SettingsDialog(ctk.CTkToplevel):
-    """Settings dialog for window size, master volume, export volume, directory, and language."""
+    """Settings dialog for window size, master volume, export volume, directory, language, and track start."""
 
     def __init__(
         self,
@@ -2395,12 +2539,13 @@ class SettingsDialog(ctk.CTkToplevel):
         master_vol: float,
         language: str = "en",
         export_vol_pct: Optional[int] = None,
+        start_on_double_click: bool = True,
     ):
         super().__init__(master=master)
         self.player_app = master
         self.lang = language if language in VALID_LANGUAGES else "en"
         self.title(tr_text(self.lang, "settings_title"))
-        self.geometry("460x380")
+        self.geometry("460x420")
         self.resizable(False, False)
         self.transient(master)
         self.grab_set()
@@ -2453,16 +2598,28 @@ class SettingsDialog(ctk.CTkToplevel):
         self.option_lang.set(LANGUAGE_LABELS.get(self.lang, "English"))
         self.option_lang.grid(row=5, column=1, padx=(8, 16), pady=6, sticky="ew")
 
+        ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_track_start")).grid(
+            row=6, column=0, padx=(16, 8), pady=6, sticky="w"
+        )
+        self._label_double = tr_text(self.lang, "settings_track_start_double")
+        self._label_single = tr_text(self.lang, "settings_track_start_single")
+        self.option_track_start = ctk.CTkOptionMenu(
+            master=self,
+            values=[self._label_double, self._label_single],
+        )
+        self.option_track_start.set(self._label_double if bool(start_on_double_click) else self._label_single)
+        self.option_track_start.grid(row=6, column=1, padx=(8, 16), pady=6, sticky="ew")
+
         self.lbl_info = ctk.CTkLabel(
             master=self,
             text=tr_text(self.lang, "settings_file_info", path=get_settings_path()),
             font=ctk.CTkFont(size=11),
             text_color="gray70",
         )
-        self.lbl_info.grid(row=6, column=0, columnspan=2, padx=16, pady=(6, 4), sticky="w")
+        self.lbl_info.grid(row=7, column=0, columnspan=2, padx=16, pady=(6, 4), sticky="w")
 
         btn_frame = ctk.CTkFrame(master=self, fg_color="transparent")
-        btn_frame.grid(row=7, column=0, columnspan=2, padx=16, pady=(10, 14), sticky="ew")
+        btn_frame.grid(row=8, column=0, columnspan=2, padx=16, pady=(10, 14), sticky="ew")
         btn_frame.grid_columnconfigure((0, 1), weight=1)
 
         ctk.CTkButton(
@@ -2511,6 +2668,7 @@ class SettingsDialog(ctk.CTkToplevel):
 
         selected_label = self.option_lang.get().strip()
         selected_lang = LABEL_TO_LANGUAGE.get(selected_label, self.lang)
+        start_double_click = self.option_track_start.get().strip() == self._label_double
         last_dir = self.entry_last_dir.get().strip() or self.player_app.last_dir
         self.player_app.apply_and_save_settings(
             w,
@@ -2519,6 +2677,7 @@ class SettingsDialog(ctk.CTkToplevel):
             vol_pct / 100.0,
             language=selected_lang,
             export_vol_pct=parsed_exp_vol,
+            start_on_double_click=start_double_click,
         )
         self.destroy()
 
@@ -2539,8 +2698,9 @@ class EStimPlayerApp(ctk.CTk):
         self.pan = max(-1.0, min(1.0, _to_float(loaded.get("pan", 0.0), 0.0)))
         self.language = loaded.get("language", "en") if loaded.get("language") in VALID_LANGUAGES else "en"
         self.last_session: Optional[str] = loaded["last_session"]
-        self.last_track_idx: int = _to_int(loaded["last_track_idx"], 0)
+        self.last_track_idx: int = 0
         self.export_vol_pct: Optional[int] = loaded.get("export_vol_pct")
+        self.start_on_double_click: bool = parse_bool(loaded.get("start_on_double_click"), True)
 
         self.title(self._t("app_title"))
         self.geometry(f"{win_w}x{win_h}")
@@ -2548,7 +2708,7 @@ class EStimPlayerApp(ctk.CTk):
 
         self.session: Optional[SessionConfig] = None
         self.sample_rate = max(8000, _to_int(sample_rate, DEFAULT_SAMPLE_RATE))
-        self.synth = SmartStimSynthesizer(sample_rate=self.sample_rate)
+        self.synth = SmartStimSynthesizer(sample_rate=self.sample_rate, meter_scale=DEFAULT_AUDIO_METER_SCALE)
 
         self.is_playing = False
         self.is_exporting = False
@@ -2557,7 +2717,7 @@ class EStimPlayerApp(ctk.CTk):
         self._syncing_seek_slider = False
         self._last_settings_save = 0.0
         self.loop_mode = _normalize_loop_key(loaded["loop_mode"], "off")
-        self.current_track_idx = self.last_track_idx
+        self.current_track_idx = 0
         self.track_elapsed = 0.0
         self._latest_meter_levels = (0.0, 0.0)
         self._lock = threading.Lock()
@@ -2566,11 +2726,26 @@ class EStimPlayerApp(ctk.CTk):
 
         self._build_menu()
         self._build_ui()
+        self.load_app_icon()
         self.after(50, self._meter_tick)
 
         startup_file = initial_file if (initial_file and os.path.isfile(initial_file)) else self.last_session
         if startup_file:
-            self.load_file(startup_file, preferred_track_idx=self.last_track_idx)
+            self.load_file(startup_file, preferred_track_idx=0)
+
+    def load_app_icon(self):
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        icon_path = os.path.join(script_dir, "/usr/share/pixmaps/e-stim-player.png")
+
+        if os.path.exists(icon_path):
+            try:
+                self.icon_image = tk.PhotoImage(file=icon_path)
+                self.iconphoto(True, self.icon_image)
+                print("Icon erfolgreich geladen.")
+            except Exception as e:
+                print(f"Fehler beim Laden des Icons (wird ignoriert): {e}")
+        else:
+            print("Kein Icon gefunden, Programm startet normal.")
 
     def _t(self, key: str, **kwargs) -> str:
         return tr_text(self.language, key, **kwargs)
@@ -2589,6 +2764,85 @@ class EStimPlayerApp(ctk.CTk):
             self._t("loop_session"): "session",
         }
         return mapping.get(label, _normalize_loop_key(label, "off"))
+
+    @staticmethod
+    def _session_total_duration(session: Optional[SessionConfig]) -> float:
+        if not session or not session.tracks:
+            return 0.0
+        return float(sum(max(0.05, _to_float(t.duration, 0.05)) for t in session.tracks))
+
+    @staticmethod
+    def _session_elapsed_sec(session: Optional[SessionConfig], track_idx: int, track_elapsed: float) -> float:
+        if not session or not session.tracks:
+            return 0.0
+        total = EStimPlayerApp._session_total_duration(session)
+        clamped_idx = max(0, min(_to_int(track_idx, 0), len(session.tracks)))
+        prior = sum(
+            max(0.05, _to_float(t.duration, 0.05)) for t in session.tracks[:clamped_idx]
+        )
+        cur_dur = (
+            max(0.05, _to_float(session.tracks[clamped_idx].duration, 0.05))
+            if clamped_idx < len(session.tracks)
+            else 0.0
+        )
+        cur_sec = max(0.0, min(_to_float(track_elapsed, 0.0), cur_dur))
+        return max(0.0, min(total, prior + cur_sec))
+
+    @staticmethod
+    def _track_progress_values(
+        session: Optional[SessionConfig], track_idx: int, track_elapsed: float
+    ) -> tuple[float, float]:
+        if not session or not session.tracks:
+            return 0.0, 0.0
+        clamped_idx = max(0, min(_to_int(track_idx, 0), len(session.tracks) - 1))
+        dur = max(0.05, _to_float(session.tracks[clamped_idx].duration, 0.05))
+        elapsed = max(0.0, min(_to_float(track_elapsed, 0.0), dur))
+        return elapsed, dur
+
+    def _set_session_progress_ui(
+        self,
+        elapsed_sec: float,
+        total_sec: float,
+        track_mode: bool = False,
+        track_elapsed_sec: float = 0.0,
+        track_dur_sec: float = 0.0,
+    ):
+        if not hasattr(self, "session_progress") or not hasattr(self, "lbl_session_progress"):
+            return
+        if track_mode:
+            safe_dur = max(0.0, _to_float(track_dur_sec, 0.0))
+            safe_el = max(0.0, min(_to_float(track_elapsed_sec, 0.0), safe_dur)) if safe_dur > 0.0 else 0.0
+            ratio = (safe_el / safe_dur) if safe_dur > 0.0 else 0.0
+            self.session_progress.set(max(0.0, min(1.0, ratio)))
+            self.lbl_session_progress.configure(
+                text=f"{self._t('track_progress_label')} {_format_mm_ss(safe_el)} / {_format_mm_ss(safe_dur)}"
+            )
+            return
+
+        safe_total = max(0.0, _to_float(total_sec, 0.0))
+        safe_elapsed = max(0.0, min(_to_float(elapsed_sec, 0.0), safe_total)) if safe_total > 0.0 else 0.0
+        ratio = (safe_elapsed / safe_total) if safe_total > 0.0 else 0.0
+        self.session_progress.set(max(0.0, min(1.0, ratio)))
+        self.lbl_session_progress.configure(
+            text=f"{self._t('session_progress_label')} {_format_mm_ss(safe_elapsed)} / {_format_mm_ss(safe_total)}"
+        )
+
+    def _refresh_session_progress_from_state(self):
+        with self._lock:
+            session = self.session
+            t_idx = _to_int(self.current_track_idx, 0)
+            t_el = _to_float(self.track_elapsed, 0.0)
+            track_mode = self.loop_mode == "track"
+        total_sec = self._session_total_duration(session)
+        elapsed_sec = self._session_elapsed_sec(session, t_idx, t_el)
+        tr_el, tr_dur = self._track_progress_values(session, t_idx, t_el)
+        self._set_session_progress_ui(
+            elapsed_sec,
+            total_sec,
+            track_mode=track_mode,
+            track_elapsed_sec=tr_el,
+            track_dur_sec=tr_dur,
+        )
 
     def _meter_tick(self):
         """Periodic UI timer on main thread without blocking audio."""
@@ -2625,6 +2879,21 @@ class EStimPlayerApp(ctk.CTk):
         with self._lock:
             cur_session = self.session
         SessionCreatorDialog(self, base_session=cur_session)
+
+    def _bind_track_button_events(self, btn: ctk.CTkButton, idx: int):
+        btn.unbind("<Double-Button-1>")
+        with self._lock:
+            use_double_click = bool(self.start_on_double_click)
+        if use_double_click:
+            btn.configure(command=lambda i=idx: self.select_track_only(i))
+            btn.bind("<Double-Button-1>", lambda _e, i=idx: self.select_and_play_track(i))
+        else:
+            btn.configure(command=lambda i=idx: self.select_and_play_track(i))
+
+    def _rebind_track_buttons(self):
+        for idx, btn in enumerate(self.track_buttons):
+            if btn.winfo_exists():
+                self._bind_track_button_events(btn, idx)
 
     def _reset_track_scroll(self):
         """Scrolls the track list back to the top when loading a session."""
@@ -2686,6 +2955,8 @@ class EStimPlayerApp(ctk.CTk):
     def load_session_direct(self, session: SessionConfig, preferred_track_idx: int = 0):
         self.on_stop_click(reset_track=False)
         target_idx = preferred_track_idx if (0 <= preferred_track_idx < len(session.tracks)) else 0
+        sess_scale = _to_float(getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE)
+        self.synth.set_meter_scale(sess_scale)
         with self._lock:
             self.session = session
             self.current_track_idx = target_idx
@@ -2694,7 +2965,7 @@ class EStimPlayerApp(ctk.CTk):
             self._gapless_transition = False
             self._latest_meter_levels = (0.0, 0.0)
 
-        total_sec = sum(_to_float(t.duration, 0.0) for t in session.tracks)
+        total_sec = self._session_total_duration(session)
         kind_label = self._t("kind_playlist") if session.is_playlist else self._t("kind_tracks")
         self.lbl_session.configure(
             text=self._t(
@@ -2717,8 +2988,8 @@ class EStimPlayerApp(ctk.CTk):
                 text=f"{idx:02d} | {tr.name} ({dur:.1f}s)",
                 anchor="w",
                 fg_color=("gray75", "gray25"),
-                command=lambda i=idx: self.select_and_play_track(i),
             )
+            self._bind_track_button_events(btn, idx)
             btn.pack(fill="x", padx=4, pady=2)
             self.track_buttons.append(btn)
 
@@ -2726,6 +2997,7 @@ class EStimPlayerApp(ctk.CTk):
         self._reset_track_scroll()
         self._update_details(target_idx)
         self._set_seek_ui(0.0)
+        self._refresh_session_progress_from_state()
         self.lbl_status.configure(text=self._t("status_loaded", filename=session.name))
 
     def _apply_language_to_ui(self):
@@ -2745,9 +3017,10 @@ class EStimPlayerApp(ctk.CTk):
         self.loop_switch.configure(values=self._loop_display_values())
         self.loop_switch.set(self._loop_key_to_display(mode_key))
         self.track_list_frame.configure(label_text=self._t("tracks_label"))
+        self._refresh_session_progress_from_state()
 
         if session:
-            total_sec = sum(_to_float(t.duration, 0.0) for t in session.tracks)
+            total_sec = self._session_total_duration(session)
             kind_label = self._t("kind_playlist") if session.is_playlist else self._t("kind_tracks")
             self.lbl_session.configure(
                 text=self._t(
@@ -2777,12 +3050,11 @@ class EStimPlayerApp(ctk.CTk):
             vol = _to_float(self.master_vol, 0.7)
             pan = max(-1.0, min(1.0, _to_float(self.pan, 0.0)))
             mode = self.loop_mode
-            t_idx = _to_int(self.current_track_idx, 0)
             lang = self.language
             exp_pct = self.export_vol_pct
             c_w = max(740, _to_int(self.creator_width, 860))
             c_h = max(520, _to_int(self.creator_height, 620))
-        self.last_track_idx = max(0, t_idx)
+            start_dc = bool(self.start_on_double_click)
         return save_settings(
             w,
             h,
@@ -2790,12 +3062,13 @@ class EStimPlayerApp(ctk.CTk):
             vol,
             mode,
             self.last_session,
-            self.last_track_idx,
+            0,
             pan=pan,
             language=lang,
             export_vol_pct=exp_pct,
             creator_width=c_w,
             creator_height=c_h,
+            start_on_double_click=start_dc,
         )
 
     def on_close(self):
@@ -2809,7 +3082,17 @@ class EStimPlayerApp(ctk.CTk):
             vol = _to_float(self.master_vol, 0.7)
             lang = self.language
             exp_pct = self.export_vol_pct
-        SettingsDialog(self, w, h, self.last_dir, vol, language=lang, export_vol_pct=exp_pct)
+            start_dc = bool(self.start_on_double_click)
+        SettingsDialog(
+            self,
+            w,
+            h,
+            self.last_dir,
+            vol,
+            language=lang,
+            export_vol_pct=exp_pct,
+            start_on_double_click=start_dc,
+        )
 
     def apply_and_save_settings(
         self,
@@ -2819,6 +3102,7 @@ class EStimPlayerApp(ctk.CTk):
         master_vol: float,
         language: Optional[str] = None,
         export_vol_pct: Optional[int] = None,
+        start_on_double_click: Optional[bool] = None,
     ) -> str:
         self.last_dir = last_dir
         new_lang = language if (language in VALID_LANGUAGES) else self.language
@@ -2826,21 +3110,23 @@ class EStimPlayerApp(ctk.CTk):
             self.master_vol = float(max(0.0, min(1.0, _to_float(master_vol, 0.7))))
             pan = max(-1.0, min(1.0, _to_float(self.pan, 0.0)))
             mode = self.loop_mode
-            t_idx = _to_int(self.current_track_idx, 0)
             self.language = new_lang
             self.export_vol_pct = (
                 max(0, min(200, _to_int(export_vol_pct, 70)))
                 if (export_vol_pct is not None and not isinstance(export_vol_pct, bool))
                 else None
             )
+            if start_on_double_click is not None:
+                self.start_on_double_click = bool(start_on_double_click)
             exp_pct = self.export_vol_pct
             c_w = max(740, _to_int(self.creator_width, 860))
             c_h = max(520, _to_int(self.creator_height, 620))
-        self.last_track_idx = max(0, t_idx)
+            start_dc = bool(self.start_on_double_click)
         self.slider_vol.set(self.master_vol)
         self.lbl_vol.configure(text=f"Vol: {int(round(self.master_vol * 100))}%")
         self.geometry(f"{_to_int(width, 900)}x{_to_int(height, 620)}")
         self._apply_language_to_ui()
+        self._rebind_track_buttons()
         saved_path = save_settings(
             width,
             height,
@@ -2848,12 +3134,13 @@ class EStimPlayerApp(ctk.CTk):
             self.master_vol,
             mode,
             self.last_session,
-            self.last_track_idx,
+            0,
             pan=pan,
             language=self.language,
             export_vol_pct=exp_pct,
             creator_width=c_w,
             creator_height=c_h,
+            start_on_double_click=start_dc,
         )
         if hasattr(self, "lbl_status"):
             self.lbl_status.configure(text=self._t("status_settings_saved", path=saved_path))
@@ -2920,6 +3207,14 @@ class EStimPlayerApp(ctk.CTk):
             self.track_elapsed = target_sec
             self._seek_requested = True
             self._gapless_transition = False
+
+        self._set_session_progress_ui(
+            self._session_elapsed_sec(session, t_idx, target_sec),
+            self._session_total_duration(session),
+            track_mode=(mode == "track"),
+            track_elapsed_sec=target_sec,
+            track_dur_sec=dur,
+        )
 
         loop_suffix = self._t("status_loop_suffix", mode=self._loop_key_to_display(mode)) if mode != "off" else ""
         state_prefix = self._t("status_seeking_track") if playing else self._t("status_position_set")
@@ -3089,11 +3384,15 @@ class EStimPlayerApp(ctk.CTk):
     ):
         self.is_exporting = True
         total = len(tracks)
+        total_dur_sec = sum(max(0.05, _to_float(t.duration, 0.05)) for t in tracks)
+        done_dur_sec = 0.0
         lang_snap = self.language
         self._set_seek_ui(0.0)
+        self._set_session_progress_ui(0.0, total_dur_sec)
         self.lbl_status.configure(text=self._t("status_batch_start", total=total, pct=export_pct, dir=session_dir))
 
         def _worker():
+            nonlocal done_dur_sec
             try:
                 for idx, track in enumerate(tracks, start=1):
                     out_name = f"{idx - 1:02d}_{sanitize_filename(track.name)}.flac"
@@ -3102,11 +3401,14 @@ class EStimPlayerApp(ctk.CTk):
                         [track], self.sample_rate, master_vol, pan=pan, lang=lang_snap, export_gain=export_gain
                     )
                     write_flac_file(out_path, audio, self.sample_rate, lang=lang_snap)
+                    done_dur_sec += max(0.05, _to_float(track.duration, 0.05))
                     ratio = idx / max(1, total)
+                    s_done = done_dur_sec
                     self.after(
                         0,
-                        lambda r=ratio, i=idx, n=total, fn=out_name, p=export_pct: (
+                        lambda r=ratio, i=idx, n=total, fn=out_name, p=export_pct, sd=s_done, st=total_dur_sec: (
                             self._set_seek_ui(r),
+                            self._set_session_progress_ui(sd, st),
                             self.lbl_status.configure(
                                 text=self._t("status_batch_progress", idx=i, total=n, pct=p, filename=fn)
                             ),
@@ -3120,8 +3422,9 @@ class EStimPlayerApp(ctk.CTk):
             else:
                 self.after(
                     0,
-                    lambda d=session_dir, n=total: self.lbl_status.configure(
-                        text=self._t("status_batch_done", total=n, dir=d)
+                    lambda d=session_dir, n=total, st=total_dur_sec: (
+                        self._set_session_progress_ui(st, st),
+                        self.lbl_status.configure(text=self._t("status_batch_done", total=n, dir=d)),
                     ),
                 )
             finally:
@@ -3274,7 +3577,7 @@ class EStimPlayerApp(ctk.CTk):
         self.slider_pan.bind("<Double-Button-1>", self.on_pan_reset)
         self.slider_pan.grid(row=1, column=5, padx=(0, 8), pady=(2, 8))
 
-        self.vu_meter = StereoVuMeter(ctrl_frame, width=230, height=56, gain=2.0)
+        self.vu_meter = StereoVuMeter(ctrl_frame, width=230, height=68, gain=2.0)
         self.vu_meter.grid(row=0, column=6, rowspan=2, padx=(4, 10), pady=6)
 
         main_frame = ctk.CTkFrame(master=self)
@@ -3305,8 +3608,24 @@ class EStimPlayerApp(ctk.CTk):
         self.slider_seek.set(0.0)
         self.slider_seek.grid(row=1, column=0, padx=10, pady=(2, 4), sticky="ew")
 
+        session_prog_row = ctk.CTkFrame(master=prog_frame, fg_color="transparent")
+        session_prog_row.grid(row=2, column=0, padx=12, pady=(2, 4), sticky="ew")
+        session_prog_row.grid_columnconfigure(1, weight=1)
+
+        self.lbl_session_progress = ctk.CTkLabel(
+            master=session_prog_row,
+            text=f"{self._t('session_progress_label')} 0:00 / 0:00",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        )
+        self.lbl_session_progress.grid(row=0, column=0, padx=(0, 10), sticky="w")
+
+        self.session_progress = ctk.CTkProgressBar(master=session_prog_row, height=10)
+        self.session_progress.set(0.0)
+        self.session_progress.grid(row=0, column=1, sticky="ew")
+
         self.lbl_status = ctk.CTkLabel(master=prog_frame, text=self._t("status_ready"), anchor="w")
-        self.lbl_status.grid(row=2, column=0, padx=12, pady=(0, 10), sticky="ew")
+        self.lbl_status.grid(row=3, column=0, padx=12, pady=(0, 10), sticky="ew")
 
         self.track_buttons: List[ctk.CTkButton] = []
 
@@ -3315,6 +3634,7 @@ class EStimPlayerApp(ctk.CTk):
         with self._lock:
             self.loop_mode = valid_key
         self._persist_current_settings()
+        self._refresh_session_progress_from_state()
         self.lbl_status.configure(text=self._t("status_loop_mode", mode=self._loop_key_to_display(valid_key)))
 
     def on_open_file(self):
@@ -3339,7 +3659,7 @@ class EStimPlayerApp(ctk.CTk):
             self._persist_current_settings()
             self.load_file(abs_fp, preferred_track_idx=0)
 
-    def load_file(self, filepath: str, preferred_track_idx: Optional[int] = None):
+    def load_file(self, filepath: str, preferred_track_idx: Optional[int] = 0):
         self.on_stop_click(reset_track=False)
         abs_fp = os.path.abspath(filepath)
         try:
@@ -3348,16 +3668,19 @@ class EStimPlayerApp(ctk.CTk):
             self.lbl_status.configure(text=self._t("status_load_error", error=exc))
             return
 
-        target_idx = self.last_track_idx if preferred_track_idx is None else _to_int(preferred_track_idx, 0)
-        if len(session.tracks) > 0:
-            if not (0 <= target_idx < len(session.tracks)):
-                target_idx = 0
-        else:
+        target_idx = 0 if preferred_track_idx is None else _to_int(preferred_track_idx, 0)
+        if not (0 <= target_idx < len(session.tracks)):
             target_idx = 0
+
+        sess_scale = _to_float(
+            getattr(session, "meter_scale", _get_meter_scale_for_path(abs_fp)), _get_meter_scale_for_path(abs_fp)
+        )
+        session.meter_scale = sess_scale
+        self.synth.set_meter_scale(sess_scale)
 
         self.last_session = abs_fp
         self.last_dir = os.path.dirname(abs_fp)
-        self.last_track_idx = target_idx
+        self.last_track_idx = 0
 
         with self._lock:
             self.session = session
@@ -3369,7 +3692,7 @@ class EStimPlayerApp(ctk.CTk):
 
         self._persist_current_settings()
 
-        total_sec = sum(_to_float(t.duration, 0.0) for t in session.tracks)
+        total_sec = self._session_total_duration(session)
         kind_label = self._t("kind_playlist") if session.is_playlist else self._t("kind_tracks")
         self.lbl_session.configure(
             text=self._t(
@@ -3393,8 +3716,8 @@ class EStimPlayerApp(ctk.CTk):
                 text=label,
                 anchor="w",
                 fg_color=("gray75", "gray25"),
-                command=lambda i=idx: self.select_and_play_track(i),
             )
+            self._bind_track_button_events(btn, idx)
             btn.pack(fill="x", padx=4, pady=2)
             self.track_buttons.append(btn)
 
@@ -3402,6 +3725,7 @@ class EStimPlayerApp(ctk.CTk):
         self._reset_track_scroll()
         self._update_details(target_idx)
         self._set_seek_ui(0.0)
+        self._refresh_session_progress_from_state()
         self.lbl_status.configure(text=self._t("status_loaded", filename=os.path.basename(abs_fp)))
 
     def _highlight_track(self, idx: int, scroll_into_view: bool = True):
@@ -3432,6 +3756,8 @@ class EStimPlayerApp(ctk.CTk):
                 lines.append(self._t("detail_subtrack", index=st.index))
                 lines.append(f"  BF (Hz):   {st.bf if st.bf is not None else '-'}")
                 lines.append(f"  Vol / C:   {st.vol} / {st.vol_c}")
+                if _to_float(st.vol_ramp_sec, 0.0) > 0.0:
+                    lines.append(f"  Ramp->100: {_fmt_num(_to_float(st.vol_ramp_sec, 0.0))}s")
                 if st.t_on is not None or st.t_off is not None:
                     lines.append(f"  Gate:      TOn={st.t_on}s, TOff={st.t_off}s")
                 if st.bfm_act:
@@ -3471,6 +3797,23 @@ class EStimPlayerApp(ctk.CTk):
         self.on_pan_change(0.0)
         self._persist_current_settings()
 
+    def select_track_only(self, idx: int):
+        if not self.session or not (0 <= idx < len(self.session.tracks)):
+            return
+        with self._lock:
+            playing = self.is_playing
+            cur_t_idx = _to_int(self.current_track_idx, 0)
+            if not playing:
+                self.current_track_idx = idx
+                self.track_elapsed = 0.0
+                self._seek_requested = True
+                self._gapless_transition = False
+        self._highlight_track(idx, scroll_into_view=False)
+        self._update_details(idx)
+        if not playing or idx == cur_t_idx:
+            self._set_seek_ui(0.0)
+            self._refresh_session_progress_from_state()
+
     def select_and_play_track(self, idx: int):
         if not self.session or not (0 <= idx < len(self.session.tracks)):
             return
@@ -3479,11 +3822,10 @@ class EStimPlayerApp(ctk.CTk):
             self.track_elapsed = 0.0
             self._seek_requested = True
             self._gapless_transition = False
-        self.last_track_idx = idx
-        self._persist_current_settings()
         self._highlight_track(idx, scroll_into_view=True)
         self._update_details(idx)
         self._set_seek_ui(0.0)
+        self._refresh_session_progress_from_state()
         self.on_start_click()
 
     def on_start_click(self):
@@ -3499,10 +3841,10 @@ class EStimPlayerApp(ctk.CTk):
             self._stop_event.clear()
             need_thread = self._play_thread is None or not self._play_thread.is_alive()
 
-        self.last_track_idx = start_idx
         self._persist_current_settings(min_interval_sec=1.0)
         self._highlight_track(start_idx, scroll_into_view=True)
         self._update_details(start_idx)
+        self._refresh_session_progress_from_state()
         self.lbl_status.configure(text=self._t("status_playback_started"))
         if need_thread:
             self._play_thread = threading.Thread(target=self._playback_loop, daemon=True)
@@ -3514,6 +3856,7 @@ class EStimPlayerApp(ctk.CTk):
             self._latest_meter_levels = (0.0, 0.0)
         self._persist_current_settings()
         self.vu_meter.reset()
+        self._refresh_session_progress_from_state()
         self.lbl_status.configure(text=self._t("status_paused"))
 
     def on_stop_click(self, reset_track: bool = False):
@@ -3534,6 +3877,7 @@ class EStimPlayerApp(ctk.CTk):
         if self._play_thread and self._play_thread.is_alive() and threading.current_thread() is not self._play_thread:
             self._play_thread.join(timeout=0.5)
         self._set_seek_ui(0.0)
+        self._refresh_session_progress_from_state()
         self.vu_meter.reset()
         if self.track_buttons:
             self._highlight_track(target_idx, scroll_into_view=bool(reset_track))
@@ -3544,18 +3888,32 @@ class EStimPlayerApp(ctk.CTk):
 
     def _playback_loop(self):
         sr = int(max(8000, _to_int(self.sample_rate, DEFAULT_SAMPLE_RATE)))
-        bs = int(max(64, _to_int(BLOCKSIZE, 8192)))
+        bs = int(max(64, _to_int(BLOCKSIZE, 2048)))
+        fade_samples = max(8, min(bs, int(round(0.012 * sr))))  # ~12 ms Fade-In gegen Knacksen
+
         last_ui_track = -1
         active_clip: Optional[AudioFileClip] = None
         last_ui_update = 0.0
         dbg_t_idx = -1
         dbg_vol = 0.0
+        was_paused = False
+        pending_fade_in = True
 
         def _close_clip():
             nonlocal active_clip
             if active_clip is not None:
                 active_clip.close()
                 active_clip = None
+
+        def _apply_fade_in(stereo_blk: np.ndarray) -> np.ndarray:
+            n = len(stereo_blk)
+            if n == 0:
+                return stereo_blk
+            k = min(fade_samples, n)
+            out = np.array(stereo_blk, dtype=np.float32, copy=True)
+            ramp = np.linspace(0.0, 1.0, num=k, dtype=np.float32)[:, None]
+            out[:k] *= ramp
+            return out
 
         try:
             with sd.OutputStream(
@@ -3564,6 +3922,10 @@ class EStimPlayerApp(ctk.CTk):
                 dtype="float32",
                 blocksize=bs,
             ) as stream:
+                silent_blk = np.zeros((bs, 2), dtype=np.float32)
+                for _ in range(3):
+                    stream.write(silent_blk)
+
                 self.synth.reset_for_track(2)
 
                 while not self._stop_event.is_set():
@@ -3583,8 +3945,15 @@ class EStimPlayerApp(ctk.CTk):
                     dbg_vol = vol
 
                     if not playing or not session:
-                        time.sleep(0.04)
+                        was_paused = True
+                        stream.write(silent_blk)
+                        with self._lock:
+                            self._latest_meter_levels = (0.0, 0.0)
                         continue
+
+                    if was_paused:
+                        was_paused = False
+                        pending_fade_in = True
 
                     if t_idx >= len(session.tracks):
                         _close_clip()
@@ -3603,15 +3972,22 @@ class EStimPlayerApp(ctk.CTk):
                             self._seek_requested = False
                             self._gapless_transition = False
                             self._latest_meter_levels = (0.0, 0.0)
+                        total_sess_dur = self._session_total_duration(session)
                         self.after(
                             0,
-                            lambda: (
+                            lambda sd_tot=total_sess_dur: (
                                 self._set_seek_ui(0.0),
+                                self._set_session_progress_ui(sd_tot, sd_tot),
                                 self.vu_meter.reset(),
                                 self.lbl_status.configure(text=self._t("status_session_finished")),
                             ),
                         )
                         break
+
+                    sess_meter_scale = _to_float(
+                        getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE
+                    )
+                    self.synth.set_meter_scale(sess_meter_scale)
 
                     track = session.tracks[t_idx]
                     track_dur = float(max(0.05, _to_float(track.duration, 0.05)))
@@ -3620,6 +3996,8 @@ class EStimPlayerApp(ctk.CTk):
                     if track_changed:
                         _close_clip()
                         last_ui_track = t_idx
+                        if not gapless_now:
+                            pending_fade_in = True
                         if track.audio_path:
                             active_clip = AudioFileClip(track.audio_path, target_sample_rate=sr, lang=lang_now)
                             track_dur = float(max(0.05, _to_float(active_clip.duration, 0.05)))
@@ -3633,6 +4011,7 @@ class EStimPlayerApp(ctk.CTk):
                             self._seek_requested = False
                             self._gapless_transition = False
                     elif seek_now:
+                        pending_fade_in = True
                         if active_clip is not None:
                             active_clip.seek_to(cur_elapsed)
                         else:
@@ -3647,9 +4026,13 @@ class EStimPlayerApp(ctk.CTk):
                         scaled_audio, raw_audio = active_clip.read_block(read_frames, vol)
                         stereo_scaled = _apply_pan_stereo(_to_float32_stereo(scaled_audio, read_frames), pan)
                         stereo_raw = _apply_pan_stereo(_to_float32_stereo(raw_audio, read_frames), pan)
+                        if pending_fade_in:
+                            stereo_scaled = _apply_fade_in(stereo_scaled)
+                            stereo_raw = _apply_fade_in(stereo_raw)
+                            pending_fade_in = False
                         stream.write(stereo_scaled)
 
-                        meter_scale = FLAC_METER_SCALE if active_clip.is_flac else 0.5
+                        meter_scale = active_clip.meter_scale
                         left_lvl = float(np.max(np.abs(stereo_raw[:, 0]))) * meter_scale
                         right_lvl = float(np.max(np.abs(stereo_raw[:, 1]))) * meter_scale
                         finished_now = active_clip.cursor >= active_clip.total_frames
@@ -3688,10 +4071,15 @@ class EStimPlayerApp(ctk.CTk):
                         scaled_audio, raw_audio = self.synth.render_block(track, render_frames, vol)
                         stereo_scaled = _apply_pan_stereo(_to_float32_stereo(scaled_audio, render_frames), pan)
                         stereo_raw = _apply_pan_stereo(_to_float32_stereo(raw_audio, render_frames), pan)
+                        if pending_fade_in:
+                            stereo_scaled = _apply_fade_in(stereo_scaled)
+                            stereo_raw = _apply_fade_in(stereo_raw)
+                            pending_fade_in = False
                         stream.write(stereo_scaled)
 
-                        left_lvl = float(np.max(np.abs(stereo_raw[:, 0])))
-                        right_lvl = float(np.max(np.abs(stereo_raw[:, 1])))
+                        meter_scale = self.synth.meter_scale
+                        left_lvl = float(np.max(np.abs(stereo_raw[:, 0]))) * meter_scale
+                        right_lvl = float(np.max(np.abs(stereo_raw[:, 1]))) * meter_scale
 
                         track_finished = False
                         next_elapsed = cur_elapsed + (render_frames / sr)
@@ -3719,11 +4107,17 @@ class EStimPlayerApp(ctk.CTk):
                             elapsed = 0.0
 
                     if track_changed:
+                        sess_total_on_switch = self._session_total_duration(session)
+                        sess_elapsed_on_switch = self._session_elapsed_sec(session, t_idx, cur_elapsed)
+                        is_tr_mode = loop_mode == "track"
                         self.after(
                             0,
-                            lambda i=t_idx: (
+                            lambda i=t_idx, se=sess_elapsed_on_switch, st=sess_total_on_switch, tm=is_tr_mode, te=cur_elapsed, td=track_dur: (
                                 self._highlight_track(i, scroll_into_view=True),
                                 self._update_details(i),
+                                self._set_session_progress_ui(
+                                    se, st, track_mode=tm, track_elapsed_sec=te, track_dur_sec=td
+                                ),
                             ),
                         )
 
@@ -3731,6 +4125,9 @@ class EStimPlayerApp(ctk.CTk):
                     if now - last_ui_update >= 0.15 or track_finished:
                         last_ui_update = now
                         ratio = min(1.0, elapsed / max(0.05, track_dur))
+                        sess_total_sec = self._session_total_duration(session)
+                        sess_elapsed_sec = self._session_elapsed_sec(session, t_idx, elapsed)
+                        is_tr_mode = loop_mode == "track"
                         loop_suffix = (
                             self._t("status_loop_suffix", mode=self._loop_key_to_display(loop_mode))
                             if loop_mode != "off"
@@ -3746,8 +4143,11 @@ class EStimPlayerApp(ctk.CTk):
                         )
                         self.after(
                             0,
-                            lambda pr=ratio, s=status_txt: (
+                            lambda pr=ratio, se=sess_elapsed_sec, st=sess_total_sec, tm=is_tr_mode, te=min(elapsed, track_dur), td=track_dur, s=status_txt: (
                                 self._set_seek_ui(pr),
+                                self._set_session_progress_ui(
+                                    se, st, track_mode=tm, track_elapsed_sec=te, track_dur_sec=td
+                                ),
                                 self.lbl_status.configure(text=s),
                             ),
                         )
@@ -3778,20 +4178,4 @@ if __name__ == "__main__":
         initial_file=default_path if os.path.exists(default_path) else None,
         sample_rate=DEFAULT_SAMPLE_RATE,
     )
-
-#Icon-Pfad ermitteln und laden (getrennt vom Start)
-
-script_dir = os.path.dirname(os.path.abspath(__file__))
-icon_path = os.path.join(script_dir, "/usr/share/pixmaps/e-stim-player.png")
-
-if os.path.exists(icon_path):
-    try:
-        app.icon_image = tk.PhotoImage(file=icon_path)
-        app.iconphoto(True, app.icon_image)
-        print("Icon erfolgreich geladen.")
-    except Exception as e:
-        print(f"Fehler beim Laden des Icons (wird ignoriert): {e}")
-else:
-    print("Kein Icon gefunden, Programm startet normal.")
-
-app.mainloop()
+    app.mainloop()
