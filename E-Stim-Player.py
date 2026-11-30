@@ -21,12 +21,30 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "1.3"
+APP_VERSION = "1.4"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
+VALID_WAVE_TYPES = ("sine", "cosine", "square", "triangle", "sawtooth")
 LANGUAGE_LABELS = {"en": "English", "de": "Deutsch"}
 LABEL_TO_LANGUAGE = {v: k for k, v in LANGUAGE_LABELS.items()}
+
+WAVE_LABELS: dict[str, dict[str, str]] = {
+    "en": {
+        "sine": "Sine",
+        "cosine": "Cosine",
+        "square": "Square",
+        "triangle": "Triangle",
+        "sawtooth": "Sawtooth",
+    },
+    "de": {
+        "sine": "Sinus",
+        "cosine": "Cosinus",
+        "square": "Rechteck",
+        "triangle": "Dreieck",
+        "sawtooth": "Sägezahn",
+    },
+}
 
 DEFAULT_SAMPLE_RATE = 44100
 BLOCKSIZE = 2048
@@ -117,6 +135,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "yes": "Yes",
         "no": "No",
         "detail_subtrack": "Subtrack {index}:",
+        "detail_wave": "Wave:      {wave}",
+        "detail_lfo_wave": "LFO Wave:  {wave}",
         "settings_title": "Settings – E-Stim Player",
         "settings_width": "Window Width (px):",
         "settings_height": "Window Height (px):",
@@ -148,6 +168,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_track_num": "Track #:",
         "creator_ch0": "Channel 0 (Left)",
         "creator_ch1": "Channel 1 (Right)",
+        "creator_wave": "Carrier Wave:",
+        "creator_lfo_wave": "LFO Wave:",
+        "creator_apply_wave_all": "Apply Waveforms to All Tracks",
+        "creator_wave_applied": "Waveforms applied to all {count} tracks.",
         "creator_bf": "Base Freq (bf, Hz):",
         "creator_vol": "Volume (vol):",
         "creator_volc": "Vol Slope (volc):",
@@ -242,6 +266,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "yes": "Ja",
         "no": "Nein",
         "detail_subtrack": "Subtrack {index}:",
+        "detail_wave": "Welle:     {wave}",
+        "detail_lfo_wave": "LFO-Welle: {wave}",
         "settings_title": "Einstellungen – E-Stim Player",
         "settings_width": "Fensterbreite (px):",
         "settings_height": "Fensterhöhe (px):",
@@ -273,6 +299,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_track_num": "Track-Nr.:",
         "creator_ch0": "Kanal 0 (Links)",
         "creator_ch1": "Kanal 1 (Rechts)",
+        "creator_wave": "Trägerwelle:",
+        "creator_lfo_wave": "LFO-Welle (BFM/PAM):",
+        "creator_apply_wave_all": "Wellenformen auf alle Tracks anwenden",
+        "creator_wave_applied": "Wellenformen auf alle {count} Tracks angewendet.",
         "creator_bf": "Grundfrequenz (bf, Hz):",
         "creator_vol": "Lautstärke (vol):",
         "creator_volc": "Vol-Anstieg (volc):",
@@ -290,6 +320,67 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Bitte einen Session-Namen eingeben.",
     },
 }
+
+
+def _normalize_wave_type(raw: Any, default: str = "sine") -> str:
+    fallback = default if default in VALID_WAVE_TYPES else "sine"
+    if not isinstance(raw, str):
+        return fallback
+    val = raw.strip().lower()
+    aliases = {
+        "sin": "sine",
+        "sinus": "sine",
+        "cos": "cosine",
+        "cosinus": "cosine",
+        "rect": "square",
+        "rechteck": "square",
+        "tri": "triangle",
+        "dreieck": "triangle",
+        "saw": "sawtooth",
+        "saege": "sawtooth",
+        "säge": "sawtooth",
+        "saegezahn": "sawtooth",
+        "sägezahn": "sawtooth",
+    }
+    norm = aliases.get(val, val)
+    return norm if norm in VALID_WAVE_TYPES else fallback
+
+
+def _wave_display_values(lang: str) -> List[str]:
+    table = WAVE_LABELS.get(lang, WAVE_LABELS["en"])
+    return [table[w] for w in VALID_WAVE_TYPES]
+
+
+def _wave_key_to_display(wave_key: str, lang: str) -> str:
+    norm = _normalize_wave_type(wave_key, "sine")
+    table = WAVE_LABELS.get(lang, WAVE_LABELS["en"])
+    return table.get(norm, table["sine"])
+
+
+def _wave_display_to_key(label: str, lang: str) -> str:
+    if not isinstance(label, str):
+        return "sine"
+    cleaned = label.strip()
+    for lang_table in WAVE_LABELS.values():
+        for key, disp in lang_table.items():
+            if disp.lower() == cleaned.lower():
+                return key
+    return _normalize_wave_type(cleaned, "sine")
+
+
+def _eval_waveform(wave_type: str, phase_arr: np.ndarray) -> np.ndarray:
+    """Evaluates waveform for phase_arr in radians (float64)."""
+    w = _normalize_wave_type(wave_type, "sine")
+    if w == "cosine":
+        return np.cos(phase_arr)
+    if w == "square":
+        return np.where(np.sin(phase_arr) >= 0.0, 1.0, -1.0)
+    if w == "triangle":
+        return (2.0 / np.pi) * np.arcsin(np.sin(phase_arr))
+    if w == "sawtooth":
+        cycles = phase_arr / (2.0 * np.pi)
+        return 2.0 * (cycles - np.floor(cycles + 0.5))
+    return np.sin(phase_arr)
 
 
 def _get_meter_scale_for_path(filepath: Optional[str]) -> float:
@@ -601,6 +692,8 @@ class SubtrackConfig:
     t_on: Optional[float] = None
     t_off: Optional[float] = None
     t_att: float = 0.0
+    wave_type: str = "sine"
+    lfo_wave_type: str = "sine"
     bfm_act: bool = False
     bfm_mf: float = 0.0
     bfm_md: float = 0.0
@@ -660,12 +753,16 @@ def format_sexp_session(session: SessionConfig) -> str:
         t_dur = max(0.05, _to_float(tr.duration, 1.0))
         ch_blocks: List[str] = []
         sub_list = tr.subtracks if tr.subtracks else [
-            SubtrackConfig(index=0, bf=280.0, vol=0.8),
-            SubtrackConfig(index=1, bf=280.0, vol=0.8),
+            SubtrackConfig(index=0, bf=280.0, vol=0.8, wave_type="sine", lfo_wave_type="sine"),
+            SubtrackConfig(index=1, bf=280.0, vol=0.8, wave_type="sine", lfo_wave_type="sine"),
         ]
         for s_pos, st in enumerate(sub_list):
             ch_idx = _to_int(st.index, s_pos)
+            wave_key = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
+            lfo_wave_key = _normalize_wave_type(getattr(st, "lfo_wave_type", "sine"), "sine")
             lines = [f"(:CHANNEL {ch_idx}"]
+            lines.append(f"  :wave {wave_key}")
+            lines.append(f"  :lfo_wave {lfo_wave_key}")
             if st.bf is not None:
                 lines.append(f"  :bf {_fmt_num(_to_float(st.bf, 0.0))}")
             raw_vol = _to_float(st.vol, 0.0)
@@ -793,6 +890,9 @@ def load_session_xml(filepath: str) -> SessionConfig:
                     toff_raw = get_tag("TOff")
                     toff_val = parse_german_float(toff_raw) if toff_raw is not None else None
 
+                    wave_val = _normalize_wave_type(get_tag("Wave"), "sine")
+                    lfo_wave_val = _normalize_wave_type(get_tag("LFOWave"), wave_val)
+
                     subtracks.append(
                         SubtrackConfig(
                             index=s_idx,
@@ -803,6 +903,8 @@ def load_session_xml(filepath: str) -> SessionConfig:
                             t_on=ton_val,
                             t_off=toff_val,
                             t_att=parse_german_float(get_tag("TAtt"), 0.0),
+                            wave_type=wave_val,
+                            lfo_wave_type=lfo_wave_val,
                             bfm_act=parse_bool(get_tag("BFM_Act"), False),
                             bfm_mf=parse_german_float(get_tag("BFM_MF"), 0.0),
                             bfm_md=parse_german_float(get_tag("BFM_MD"), 0.0),
@@ -941,7 +1043,12 @@ def load_sexp_session(filepath: str) -> SessionConfig:
             subtracks: List[SubtrackConfig] = []
             ch_list = plist.get(":channels")
             if isinstance(ch_list, list):
-                if len(ch_list) == 1 and isinstance(ch_list[0], list) and ch_list[0] and isinstance(ch_list[0][0], list):
+                if (
+                    len(ch_list) == 1
+                    and isinstance(ch_list[0], list)
+                    and ch_list[0]
+                    and isinstance(ch_list[0][0], list)
+                ):
                     channel_forms = ch_list[0]
                 else:
                     channel_forms = ch_list
@@ -969,6 +1076,11 @@ def load_sexp_session(filepath: str) -> SessionConfig:
                     else:
                         vol_val = 0.0
 
+                    wave_raw = ch_plist.get(":wave", ch_plist.get(":waveform", "sine"))
+                    wave_val = _normalize_wave_type(wave_raw, "sine")
+                    lfo_wave_raw = ch_plist.get(":lfo_wave", ch_plist.get(":lfo_waveform", wave_val))
+                    lfo_wave_val = _normalize_wave_type(lfo_wave_raw, wave_val)
+
                     subtracks.append(
                         SubtrackConfig(
                             index=s_idx,
@@ -979,6 +1091,8 @@ def load_sexp_session(filepath: str) -> SessionConfig:
                             t_on=ton_val,
                             t_off=toff_val,
                             t_att=_to_float(ch_plist.get(":t_att", 0.0), 0.0),
+                            wave_type=wave_val,
+                            lfo_wave_type=lfo_wave_val,
                             bfm_act=parse_bool(ch_plist.get(":bfm_act", False), False),
                             bfm_mf=_to_float(ch_plist.get(":bfm_mf", 0.0), 0.0),
                             bfm_md=_to_float(ch_plist.get(":bfm_md", 0.0), 0.0),
@@ -1275,6 +1389,8 @@ class SmartStimSynthesizer:
             if ch >= len(track.subtracks):
                 continue
             st = track.subtracks[ch]
+            wave_type = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
+            lfo_wave_type = _normalize_wave_type(getattr(st, "lfo_wave_type", wave_type), wave_type)
             st_vol = _to_float(st.vol, 0.0)
             vol_start_pct = st_vol * 100.0 if 0.0 < st_vol <= 1.0 else st_vol
             vol_start_pct = max(0.0, min(100.0, vol_start_pct))
@@ -1311,7 +1427,8 @@ class SmartStimSynthesizer:
                 bfm_inc = 2.0 * np.pi * bfm_mf / self.sample_rate
                 bfm_phase_arr = self.bfm_phases[ch] + np.arange(safe_frames, dtype=np.float64) * bfm_inc
                 self.bfm_phases[ch] = float(np.mod(bfm_phase_arr[-1] + bfm_inc, 2.0 * np.pi))
-                mod_freq = np.maximum(0.0, base_freq + bfm_md * np.sin(bfm_phase_arr))
+                bfm_lfo = _eval_waveform(lfo_wave_type, bfm_phase_arr)
+                mod_freq = np.maximum(0.0, base_freq + bfm_md * bfm_lfo)
             else:
                 mod_freq = np.full(safe_frames, max(0.0, base_freq), dtype=np.float64)
 
@@ -1320,7 +1437,7 @@ class SmartStimSynthesizer:
                 phase_incs = 2.0 * np.pi * mod_freq / self.sample_rate
                 phase_arr = self.phases[ch] + np.cumsum(phase_incs)
                 self.phases[ch] = float(np.mod(phase_arr[-1], 2.0 * np.pi))
-                carrier = np.sin(phase_arr)
+                carrier = _eval_waveform(wave_type, phase_arr)
             else:
                 carrier = np.zeros(safe_frames, dtype=np.float64)
 
@@ -1330,7 +1447,7 @@ class SmartStimSynthesizer:
                 pam_inc = 2.0 * np.pi * pam_mf / self.sample_rate
                 pam_phase_arr = self.pam_phases[ch] + np.arange(safe_frames, dtype=np.float64) * pam_inc
                 self.pam_phases[ch] = float(np.mod(pam_phase_arr[-1] + pam_inc, 2.0 * np.pi))
-                pam_lfo = 0.5 * (1.0 + np.sin(pam_phase_arr))
+                pam_lfo = 0.5 * (1.0 + _eval_waveform(lfo_wave_type, pam_phase_arr))
                 depth = abs(pam_md) / 100.0
                 if pam_md < 0.0:
                     pam_gain = 1.0 - depth * pam_lfo
@@ -1626,7 +1743,6 @@ class StereoVuMeter(ctk.CTkFrame):
             return
         self.scale_canvas.delete("all")
         w = max(20, int(self.scale_canvas.winfo_width()))
-        # Innenabstand leicht an den abgerundeten Enden der CTkProgressBar ausgerichtet
         pad = 2.0
         usable = max(1.0, w - 2.0 * pad)
 
@@ -1716,17 +1832,31 @@ class _ChannelEditorCard(ctk.CTkFrame):
         self.entry_ton = self._add_field(3, 0, "creator_ton", "")
         self.entry_toff = self._add_field(3, 2, "creator_toff", "")
 
-        self.chk_bfm = ctk.CTkCheckBox(self, text=tr_text(lang, "creator_bfm_act"), command=self._sync_states)
-        self.chk_bfm.grid(row=4, column=0, columnspan=2, padx=10, pady=4, sticky="w")
+        ctk.CTkLabel(self, text=tr_text(self.lang, "creator_wave"), anchor="w").grid(
+            row=4, column=0, padx=(10, 4), pady=3, sticky="w"
+        )
+        self.option_wave = ctk.CTkOptionMenu(self, values=_wave_display_values(self.lang))
+        self.option_wave.set(_wave_key_to_display("sine", self.lang))
+        self.option_wave.grid(row=4, column=1, padx=(4, 10), pady=3, sticky="ew")
 
-        self.entry_bfm_mf = self._add_field(5, 0, "creator_bfm_mf", "0.4")
-        self.entry_bfm_md = self._add_field(5, 2, "creator_bfm_md", "0.1")
+        ctk.CTkLabel(self, text=tr_text(self.lang, "creator_lfo_wave"), anchor="w").grid(
+            row=4, column=2, padx=(10, 4), pady=3, sticky="w"
+        )
+        self.option_lfo_wave = ctk.CTkOptionMenu(self, values=_wave_display_values(self.lang))
+        self.option_lfo_wave.set(_wave_key_to_display("sine", self.lang))
+        self.option_lfo_wave.grid(row=4, column=3, padx=(4, 10), pady=3, sticky="ew")
+
+        self.chk_bfm = ctk.CTkCheckBox(self, text=tr_text(lang, "creator_bfm_act"), command=self._sync_states)
+        self.chk_bfm.grid(row=5, column=0, columnspan=2, padx=10, pady=4, sticky="w")
+
+        self.entry_bfm_mf = self._add_field(6, 0, "creator_bfm_mf", "0.4")
+        self.entry_bfm_md = self._add_field(6, 2, "creator_bfm_md", "0.1")
 
         self.chk_pam = ctk.CTkCheckBox(self, text=tr_text(lang, "creator_pam_act"), command=self._sync_states)
-        self.chk_pam.grid(row=6, column=0, columnspan=2, padx=10, pady=4, sticky="w")
+        self.chk_pam.grid(row=7, column=0, columnspan=2, padx=10, pady=4, sticky="w")
 
-        self.entry_pam_mf = self._add_field(7, 0, "creator_pam_mf", "0.5")
-        self.entry_pam_md = self._add_field(7, 2, "creator_pam_md", "50")
+        self.entry_pam_mf = self._add_field(8, 0, "creator_pam_mf", "0.5")
+        self.entry_pam_md = self._add_field(8, 2, "creator_pam_md", "50")
 
     def _add_field(self, row: int, col: int, label_key: str, default_val: str) -> ctk.CTkEntry:
         ctk.CTkLabel(self, text=tr_text(self.lang, label_key), anchor="w").grid(
@@ -1752,6 +1882,18 @@ class _ChannelEditorCard(ctk.CTkFrame):
         if val is not None and str(val) != "":
             ent.insert(0, str(val))
 
+    def get_wave_key(self) -> str:
+        return _wave_display_to_key(self.option_wave.get(), self.lang)
+
+    def set_wave_key(self, wave_key: str):
+        self.option_wave.set(_wave_key_to_display(wave_key, self.lang))
+
+    def get_lfo_wave_key(self) -> str:
+        return _wave_display_to_key(self.option_lfo_wave.get(), self.lang)
+
+    def set_lfo_wave_key(self, wave_key: str):
+        self.option_lfo_wave.set(_wave_key_to_display(wave_key, self.lang))
+
     def load_subtrack(self, st: SubtrackConfig):
         self._set_entry(self.entry_bf, _fmt_num(_to_float(st.bf, 280.0)) if st.bf is not None else "")
         raw_vol = _to_float(st.vol, 0.8)
@@ -1761,6 +1903,9 @@ class _ChannelEditorCard(ctk.CTkFrame):
         self._set_entry(self.entry_vol_ramp, _fmt_num(max(0.0, _to_float(st.vol_ramp_sec, 0.0))))
         self._set_entry(self.entry_ton, _fmt_num(_to_float(st.t_on, 0.0)) if st.t_on else "")
         self._set_entry(self.entry_toff, _fmt_num(_to_float(st.t_off, 0.0)) if st.t_off else "")
+        wave_k = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
+        self.set_wave_key(wave_k)
+        self.set_lfo_wave_key(_normalize_wave_type(getattr(st, "lfo_wave_type", wave_k), wave_k))
 
         if st.bfm_act:
             self.chk_bfm.select()
@@ -1792,6 +1937,8 @@ class _ChannelEditorCard(ctk.CTkFrame):
             vol_ramp_sec=max(0.0, _to_float(self.entry_vol_ramp.get().strip(), 0.0)),
             t_on=_to_float(ton_txt, 0.0) if ton_txt else None,
             t_off=_to_float(toff_txt, 0.0) if toff_txt else None,
+            wave_type=self.get_wave_key(),
+            lfo_wave_type=self.get_lfo_wave_key(),
             bfm_act=bool(self.chk_bfm.get()),
             bfm_mf=_to_float(self.entry_bfm_mf.get().strip(), 0.0),
             bfm_md=_to_float(self.entry_bfm_md.get().strip(), 0.0),
@@ -1906,6 +2053,12 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         self.card_ch1 = _ChannelEditorCard(right_pane, self._t("creator_ch1"), self.lang)
         self.card_ch1.grid(row=2, column=0, columnspan=6, padx=6, pady=6, sticky="ew")
 
+        ctk.CTkButton(
+            right_pane,
+            text=self._t("creator_apply_wave_all"),
+            command=self._apply_waveform_to_all_tracks,
+        ).grid(row=3, column=0, columnspan=6, padx=6, pady=(4, 8), sticky="ew")
+
         tab_raw.grid_columnconfigure(0, weight=1)
         tab_raw.grid_rowconfigure(1, weight=1)
 
@@ -1951,6 +2104,32 @@ class SessionCreatorDialog(ctk.CTkToplevel):
     def _t(self, key: str, **kwargs) -> str:
         return tr_text(self.lang, key, **kwargs)
 
+    def _apply_waveform_to_all_tracks(self):
+        self._store_form_to_track(self._selected_idx)
+        wave_ch0 = self.card_ch0.get_wave_key()
+        lfo_ch0 = self.card_ch0.get_lfo_wave_key()
+        wave_ch1 = self.card_ch1.get_wave_key()
+        lfo_ch1 = self.card_ch1.get_lfo_wave_key()
+        for tr in self._tracks:
+            while len(tr.subtracks) < 2:
+                tr.subtracks.append(
+                    SubtrackConfig(
+                        index=len(tr.subtracks),
+                        bf=280.0,
+                        vol=0.8,
+                        wave_type="sine",
+                        lfo_wave_type="sine",
+                    )
+                )
+            tr.subtracks[0].wave_type = wave_ch0
+            tr.subtracks[0].lfo_wave_type = lfo_ch0
+            tr.subtracks[1].wave_type = wave_ch1
+            tr.subtracks[1].lfo_wave_type = lfo_ch1
+        self.lbl_err.configure(
+            text=self._t("creator_wave_applied", count=len(self._tracks)),
+            text_color="#2ecc71",
+        )
+
     def _save_dialog_size(self):
         self.update_idletasks()
         fallback_w = max(740, _to_int(getattr(self.player_app, "creator_width", 860), 860))
@@ -1972,11 +2151,22 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             name=f"Track-{num}",
             duration=60.0,
             subtracks=[
-                SubtrackConfig(index=0, bf=280.0, vol=0.8, pam_act=True, pam_mf=0.5, pam_md=50.0),
+                SubtrackConfig(
+                    index=0,
+                    bf=280.0,
+                    vol=0.8,
+                    wave_type="sine",
+                    lfo_wave_type="sine",
+                    pam_act=True,
+                    pam_mf=0.5,
+                    pam_md=50.0,
+                ),
                 SubtrackConfig(
                     index=1,
                     bf=280.0,
                     vol=0.8,
+                    wave_type="sine",
+                    lfo_wave_type="sine",
                     bfm_act=True,
                     bfm_mf=0.4,
                     bfm_md=0.1,
@@ -1993,7 +2183,20 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             for idx, tr in enumerate(base_session.tracks):
                 subs = [SubtrackConfig(**vars(st)) for st in tr.subtracks]
                 while len(subs) < 2:
-                    subs.append(SubtrackConfig(index=len(subs), bf=280.0, vol=0.5))
+                    subs.append(
+                        SubtrackConfig(
+                            index=len(subs),
+                            bf=280.0,
+                            vol=0.5,
+                            wave_type="sine",
+                            lfo_wave_type="sine",
+                        )
+                    )
+                for st in subs[:2]:
+                    st.wave_type = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
+                    st.lfo_wave_type = _normalize_wave_type(
+                        getattr(st, "lfo_wave_type", st.wave_type), st.wave_type
+                    )
                 cloned.append(
                     TrackConfig(
                         index=tr.index if tr.index else idx + 1,
@@ -2029,8 +2232,8 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             tr.subtracks
             if len(tr.subtracks) >= 2
             else [
-                SubtrackConfig(index=0, bf=280.0, vol=0.8),
-                SubtrackConfig(index=1, bf=280.0, vol=0.8),
+                SubtrackConfig(index=0, bf=280.0, vol=0.8, wave_type="sine", lfo_wave_type="sine"),
+                SubtrackConfig(index=1, bf=280.0, vol=0.8, wave_type="sine", lfo_wave_type="sine"),
             ]
         )
         self.card_ch0.load_subtrack(subs[0])
@@ -2252,7 +2455,12 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                     )
                 channel_forms = (
                     ch_list[0]
-                    if (len(ch_list) == 1 and isinstance(ch_list[0], list) and ch_list[0] and isinstance(ch_list[0][0], list))
+                    if (
+                        len(ch_list) == 1
+                        and isinstance(ch_list[0], list)
+                        and ch_list[0]
+                        and isinstance(ch_list[0][0], list)
+                    )
                     else ch_list
                 )
                 for s_pos, ch_form in enumerate(channel_forms):
@@ -2366,7 +2574,12 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                     if isinstance(ch_list, list):
                         channel_forms = (
                             ch_list[0]
-                            if (len(ch_list) == 1 and isinstance(ch_list[0], list) and ch_list[0] and isinstance(ch_list[0][0], list))
+                            if (
+                                len(ch_list) == 1
+                                and isinstance(ch_list[0], list)
+                                and ch_list[0]
+                                and isinstance(ch_list[0][0], list)
+                            )
                             else ch_list
                         )
                         for s_pos, ch_form in enumerate(channel_forms):
@@ -2376,6 +2589,10 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                             bf_raw = ch_plist.get(":bf")
                             ton_raw = ch_plist.get(":t_on")
                             toff_raw = ch_plist.get(":t_off")
+                            wave_raw = ch_plist.get(":wave", ch_plist.get(":waveform", "sine"))
+                            wave_val = _normalize_wave_type(wave_raw, "sine")
+                            lfo_wave_raw = ch_plist.get(":lfo_wave", ch_plist.get(":lfo_waveform", wave_val))
+                            lfo_wave_val = _normalize_wave_type(lfo_wave_raw, wave_val)
                             subs.append(
                                 SubtrackConfig(
                                     index=_to_int(ch_plist.get(":channel", s_pos), s_pos),
@@ -2386,6 +2603,8 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                                     t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
                                     t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
                                     t_att=_to_float(ch_plist.get(":t_att", 0.0), 0.0),
+                                    wave_type=wave_val,
+                                    lfo_wave_type=lfo_wave_val,
                                     bfm_act=parse_bool(ch_plist.get(":bfm_act", False), False),
                                     bfm_mf=_to_float(ch_plist.get(":bfm_mf", 0.0), 0.0),
                                     bfm_md=_to_float(ch_plist.get(":bfm_md", 0.0), 0.0),
@@ -2395,7 +2614,15 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                                 )
                             )
                     while len(subs) < 2:
-                        subs.append(SubtrackConfig(index=len(subs), bf=280.0, vol=0.8))
+                        subs.append(
+                            SubtrackConfig(
+                                index=len(subs),
+                                bf=280.0,
+                                vol=0.8,
+                                wave_type="sine",
+                                lfo_wave_type="sine",
+                            )
+                        )
                     tracks.append(TrackConfig(index=t_num, name=t_name, duration=t_time, subtracks=subs))
 
             if not tracks:
@@ -2777,9 +3004,7 @@ class EStimPlayerApp(ctk.CTk):
             return 0.0
         total = EStimPlayerApp._session_total_duration(session)
         clamped_idx = max(0, min(_to_int(track_idx, 0), len(session.tracks)))
-        prior = sum(
-            max(0.05, _to_float(t.duration, 0.05)) for t in session.tracks[:clamped_idx]
-        )
+        prior = sum(max(0.05, _to_float(t.duration, 0.05)) for t in session.tracks[:clamped_idx])
         cur_dur = (
             max(0.05, _to_float(session.tracks[clamped_idx].duration, 0.05))
             if clamped_idx < len(session.tracks)
@@ -3644,7 +3869,10 @@ class EStimPlayerApp(ctk.CTk):
             title=self._t("dialog_open_title"),
             initialdir=start_dir,
             filetypes=[
-                (self._t("filter_all_supported"), "*.SmrtStm4 *.alass2 *.flac *.m3u *.m3u8 *.xml *.seq *.sexp *.lisp"),
+                (
+                    self._t("filter_all_supported"),
+                    "*.SmrtStm4 *.alass2 *.flac *.m3u *.m3u8 *.xml *.seq *.sexp *.lisp",
+                ),
                 (self._t("filter_flac"), "*.flac"),
                 (self._t("filter_alass2"), "*.alass2"),
                 (self._t("filter_smartstim"), "*.SmrtStm4 *.xml"),
@@ -3753,7 +3981,11 @@ class EStimPlayerApp(ctk.CTk):
             lines.append(self._t("detail_exists", ans=exists_str))
         else:
             for st in tr.subtracks:
+                wave_k = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
+                lfo_wave_k = _normalize_wave_type(getattr(st, "lfo_wave_type", wave_k), wave_k)
                 lines.append(self._t("detail_subtrack", index=st.index))
+                lines.append(self._t("detail_wave", wave=_wave_key_to_display(wave_k, self.language)))
+                lines.append(self._t("detail_lfo_wave", wave=_wave_key_to_display(lfo_wave_k, self.language)))
                 lines.append(f"  BF (Hz):   {st.bf if st.bf is not None else '-'}")
                 lines.append(f"  Vol / C:   {st.vol} / {st.vol_c}")
                 if _to_float(st.vol_ramp_sec, 0.0) > 0.0:
@@ -3889,7 +4121,7 @@ class EStimPlayerApp(ctk.CTk):
     def _playback_loop(self):
         sr = int(max(8000, _to_int(self.sample_rate, DEFAULT_SAMPLE_RATE)))
         bs = int(max(64, _to_int(BLOCKSIZE, 2048)))
-        fade_samples = max(8, min(bs, int(round(0.012 * sr))))  # ~12 ms Fade-In gegen Knacksen
+        fade_samples = max(8, min(bs, int(round(0.012 * sr))))
 
         last_ui_track = -1
         active_clip: Optional[AudioFileClip] = None
