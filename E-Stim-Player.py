@@ -26,7 +26,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "1.5"
+APP_VERSION = "1.6"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -1134,8 +1134,402 @@ def load_sexp_session(filepath: str) -> SessionConfig:
     )
 
 
+
+def _subtrack_to_dict(st: SubtrackConfig) -> dict[str, Any]:
+    return {
+        "index": _to_int(st.index, 0),
+        "bf": _to_float(st.bf, 0.0) if st.bf is not None else None,
+        "vol": _to_float(st.vol, 0.0),
+        "vol_c": _to_float(st.vol_c, 0.0),
+        "vol_ramp_sec": max(0.0, _to_float(st.vol_ramp_sec, 0.0)),
+        "t_on": _to_float(st.t_on, 0.0) if st.t_on is not None else None,
+        "t_off": _to_float(st.t_off, 0.0) if st.t_off is not None else None,
+        "t_att": _to_float(st.t_att, 0.0),
+        "wave_type": _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine"),
+        "lfo_wave_type": _normalize_wave_type(getattr(st, "lfo_wave_type", "sine"), "sine"),
+        "bfm_act": bool(st.bfm_act),
+        "bfm_mf": _to_float(st.bfm_mf, 0.0),
+        "bfm_md": _to_float(st.bfm_md, 0.0),
+        "pam_act": bool(st.pam_act),
+        "pam_mf": _to_float(st.pam_mf, 0.0),
+        "pam_md": _to_float(st.pam_md, 0.0),
+    }
+
+
+def _subtrack_from_json_dict(raw_st: dict[str, Any], fallback_idx: int) -> SubtrackConfig:
+    bf_raw = raw_st.get("bf", raw_st.get("BF"))
+    ton_raw = raw_st.get("t_on", raw_st.get("TOn"))
+    toff_raw = raw_st.get("t_off", raw_st.get("TOff"))
+    vol_raw = _to_float(raw_st.get("vol", raw_st.get("Vol", 0.0)), 0.0)
+    vol_norm = max(0.0, min(1.0, vol_raw / 100.0 if vol_raw > 1.0 else vol_raw))
+    wave_val = _normalize_wave_type(raw_st.get("wave_type", raw_st.get("wave", raw_st.get("Wave", "sine"))), "sine")
+    lfo_val = _normalize_wave_type(
+        raw_st.get("lfo_wave_type", raw_st.get("lfo_wave", raw_st.get("LFOWave", wave_val))),
+        wave_val,
+    )
+    return SubtrackConfig(
+        index=_to_int(raw_st.get("index", raw_st.get("Index", fallback_idx)), fallback_idx),
+        bf=_to_float(bf_raw, 0.0) if bf_raw is not None else None,
+        vol=vol_norm,
+        vol_c=_to_float(raw_st.get("vol_c", raw_st.get("volc", raw_st.get("VolC", 0.0))), 0.0),
+        vol_ramp_sec=max(0.0, _to_float(raw_st.get("vol_ramp_sec", raw_st.get("vol_ramp", raw_st.get("VolRamp", 0.0))), 0.0)),
+        t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
+        t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
+        t_att=_to_float(raw_st.get("t_att", raw_st.get("TAtt", 0.0)), 0.0),
+        wave_type=wave_val,
+        lfo_wave_type=lfo_val,
+        bfm_act=parse_bool(raw_st.get("bfm_act", raw_st.get("BFM_Act", False)), False),
+        bfm_mf=_to_float(raw_st.get("bfm_mf", raw_st.get("BFM_MF", 0.0)), 0.0),
+        bfm_md=_to_float(raw_st.get("bfm_md", raw_st.get("BFM_MD", 0.0)), 0.0),
+        pam_act=parse_bool(raw_st.get("pam_act", raw_st.get("PAM_Act", False)), False),
+        pam_mf=_to_float(raw_st.get("pam_mf", raw_st.get("PAM_MF", 0.0)), 0.0),
+        pam_md=_to_float(raw_st.get("pam_md", raw_st.get("PAM_MD", 0.0)), 0.0),
+    )
+
+
+def _track_to_dict(tr: TrackConfig, fallback_idx: int) -> dict[str, Any]:
+    return {
+        "index": _to_int(tr.index, fallback_idx),
+        "name": str(tr.name),
+        "duration": max(0.05, _to_float(tr.duration, 1.0)),
+        "audio_path": tr.audio_path,
+        "subtracks": [_subtrack_to_dict(st) for st in (tr.subtracks or [])],
+    }
+
+
+def _track_from_json_dict(raw_tr: dict[str, Any], fallback_idx: int) -> TrackConfig:
+    t_name = str(raw_tr.get("name") or raw_tr.get("m_TrackName") or raw_tr.get("Name") or f"Track-{fallback_idx:02d}")
+    t_dur = max(0.05, _to_float(raw_tr.get("duration", raw_tr.get("m_TrackTime", raw_tr.get("Time", 10.0))), 10.0))
+    t_idx = _to_int(raw_tr.get("index", raw_tr.get("Index", fallback_idx)), fallback_idx)
+    raw_subs = raw_tr.get("subtracks") or raw_tr.get("m_SubTracks") or []
+    if isinstance(raw_subs, dict):
+        items = raw_subs.get("_items") or []
+        size = _to_int(raw_subs.get("_size", len(items)), len(items))
+        sub_dicts = [s for s in items[: max(0, size)] if isinstance(s, dict)]
+    elif isinstance(raw_subs, list):
+        sub_dicts = [s for s in raw_subs if isinstance(s, dict)]
+    else:
+        sub_dicts = []
+    subs = [_subtrack_from_json_dict(sd, s_pos) for s_pos, sd in enumerate(sub_dicts)]
+    audio_path = raw_tr.get("audio_path")
+    if isinstance(audio_path, str) and not audio_path.strip():
+        audio_path = None
+    return TrackConfig(index=t_idx, name=t_name, duration=t_dur, subtracks=subs, audio_path=audio_path)
+
+
+def save_session_json(filepath: str, session: SessionConfig) -> str:
+    abs_fp = os.path.abspath(filepath)
+    if not abs_fp.lower().endswith(".json"):
+        abs_fp += ".json"
+    os.makedirs(os.path.dirname(abs_fp), exist_ok=True)
+    payload = {
+        "format": "estim-player-json",
+        "version": 1,
+        "kind": "session",
+        "name": session.name,
+        "creator": session.creator,
+        "creation": session.creation,
+        "modification": session.modification,
+        "channels": max(1, _to_int(session.channels, 2)),
+        "is_playlist": bool(session.is_playlist),
+        "meter_scale": _to_float(getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE),
+        "tracks": [_track_to_dict(tr, i) for i, tr in enumerate(session.tracks or [])],
+    }
+    with open(abs_fp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    return abs_fp
+
+
+def save_track_json(
+    filepath: str,
+    track: TrackConfig,
+    session_name: str = "Single Track",
+    creator: str = "SmartStim",
+    meter_scale: float = ALASS2_METER_SCALE,
+) -> str:
+    abs_fp = os.path.abspath(filepath)
+    if not abs_fp.lower().endswith(".json"):
+        abs_fp += ".json"
+    os.makedirs(os.path.dirname(abs_fp), exist_ok=True)
+    payload = {
+        "format": "estim-player-json",
+        "version": 1,
+        "kind": "track",
+        "session_name": session_name,
+        "creator": creator,
+        "meter_scale": _to_float(meter_scale, ALASS2_METER_SCALE),
+        "track": _track_to_dict(track, _to_int(track.index, 0)),
+    }
+    with open(abs_fp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    return abs_fp
+
+
+def load_json_session_or_track(filepath: str) -> SessionConfig:
+    abs_fp = os.path.abspath(filepath)
+    with open(abs_fp, "r", encoding="utf-8-sig") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("Ungültiges JSON-Format: Root muss ein Objekt sein.")
+
+    kind = str(data.get("kind") or "").strip().lower()
+    default_scale = _get_meter_scale_for_path(abs_fp)
+    meter_scale = _to_float(data.get("meter_scale", default_scale), default_scale)
+
+    if kind == "track" or (isinstance(data.get("track"), dict) and "tracks" not in data):
+        raw_tr = data.get("track") if isinstance(data.get("track"), dict) else data
+        tr = _track_from_json_dict(raw_tr, _to_int(raw_tr.get("index", 0), 0))
+        sess_name = str(data.get("session_name") or data.get("name") or tr.name or os.path.splitext(os.path.basename(abs_fp))[0])
+        creator = str(data.get("creator") or "SmartStim")
+        ch_count = max(2, len(tr.subtracks))
+        return SessionConfig(
+            name=sess_name,
+            channels=ch_count,
+            tracks=[tr],
+            is_playlist=False,
+            creator=creator,
+            meter_scale=meter_scale,
+        )
+
+    sess_name = str(data.get("name") or data.get("Session_Name") or os.path.splitext(os.path.basename(abs_fp))[0])
+    creator = str(data.get("creator") or data.get("Creator") or "SmartStim")
+    creation = str(data.get("creation") or "")
+    modification = str(data.get("modification") or "")
+    is_playlist = bool(data.get("is_playlist", False))
+
+    raw_tracks = data.get("tracks")
+    if raw_tracks is None and isinstance(data.get("player_export"), dict):
+        raw_tracks = data["player_export"].get("tracks")
+    if raw_tracks is None:
+        raw_tracks = data.get("m_Tracks") or []
+
+    if isinstance(raw_tracks, dict):
+        items = raw_tracks.get("_items") or []
+        size = _to_int(raw_tracks.get("_size", len(items)), len(items))
+        track_dicts = [t for t in items[: max(0, size)] if isinstance(t, dict)]
+    elif isinstance(raw_tracks, list):
+        track_dicts = [t for t in raw_tracks if isinstance(t, dict)]
+    else:
+        track_dicts = []
+
+    tracks = [_track_from_json_dict(td, i) for i, td in enumerate(track_dicts)]
+    channels = _to_int(data.get("channels", data.get("m_Channels", 2)), 2)
+    if tracks:
+        channels = max(1, channels, max((len(t.subtracks) for t in tracks), default=0))
+
+    return SessionConfig(
+        name=sess_name,
+        channels=max(1, channels),
+        tracks=tracks,
+        is_playlist=is_playlist,
+        creator=creator,
+        creation=creation,
+        modification=modification,
+        meter_scale=meter_scale,
+    )
+
+
+
+def _subtrack_to_dict(st: SubtrackConfig) -> dict[str, Any]:
+    return {
+        "index": _to_int(st.index, 0),
+        "bf": _to_float(st.bf, 0.0) if st.bf is not None else None,
+        "vol": _to_float(st.vol, 0.0),
+        "vol_c": _to_float(st.vol_c, 0.0),
+        "vol_ramp_sec": max(0.0, _to_float(st.vol_ramp_sec, 0.0)),
+        "t_on": _to_float(st.t_on, 0.0) if st.t_on is not None else None,
+        "t_off": _to_float(st.t_off, 0.0) if st.t_off is not None else None,
+        "t_att": _to_float(st.t_att, 0.0),
+        "wave_type": _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine"),
+        "lfo_wave_type": _normalize_wave_type(getattr(st, "lfo_wave_type", "sine"), "sine"),
+        "bfm_act": bool(st.bfm_act),
+        "bfm_mf": _to_float(st.bfm_mf, 0.0),
+        "bfm_md": _to_float(st.bfm_md, 0.0),
+        "pam_act": bool(st.pam_act),
+        "pam_mf": _to_float(st.pam_mf, 0.0),
+        "pam_md": _to_float(st.pam_md, 0.0),
+    }
+
+
+def _subtrack_from_json_dict(raw_st: dict[str, Any], fallback_idx: int) -> SubtrackConfig:
+    bf_raw = raw_st.get("bf", raw_st.get("BF"))
+    ton_raw = raw_st.get("t_on", raw_st.get("TOn"))
+    toff_raw = raw_st.get("t_off", raw_st.get("TOff"))
+    vol_raw = _to_float(raw_st.get("vol", raw_st.get("Vol", 0.0)), 0.0)
+    vol_norm = max(0.0, min(1.0, vol_raw / 100.0 if vol_raw > 1.0 else vol_raw))
+    wave_val = _normalize_wave_type(raw_st.get("wave_type", raw_st.get("wave", raw_st.get("Wave", "sine"))), "sine")
+    lfo_val = _normalize_wave_type(
+        raw_st.get("lfo_wave_type", raw_st.get("lfo_wave", raw_st.get("LFOWave", wave_val))),
+        wave_val,
+    )
+    return SubtrackConfig(
+        index=_to_int(raw_st.get("index", raw_st.get("Index", fallback_idx)), fallback_idx),
+        bf=_to_float(bf_raw, 0.0) if bf_raw is not None else None,
+        vol=vol_norm,
+        vol_c=_to_float(raw_st.get("vol_c", raw_st.get("volc", raw_st.get("VolC", 0.0))), 0.0),
+        vol_ramp_sec=max(0.0, _to_float(raw_st.get("vol_ramp_sec", raw_st.get("vol_ramp", raw_st.get("VolRamp", 0.0))), 0.0)),
+        t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
+        t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
+        t_att=_to_float(raw_st.get("t_att", raw_st.get("TAtt", 0.0)), 0.0),
+        wave_type=wave_val,
+        lfo_wave_type=lfo_val,
+        bfm_act=parse_bool(raw_st.get("bfm_act", raw_st.get("BFM_Act", False)), False),
+        bfm_mf=_to_float(raw_st.get("bfm_mf", raw_st.get("BFM_MF", 0.0)), 0.0),
+        bfm_md=_to_float(raw_st.get("bfm_md", raw_st.get("BFM_MD", 0.0)), 0.0),
+        pam_act=parse_bool(raw_st.get("pam_act", raw_st.get("PAM_Act", False)), False),
+        pam_mf=_to_float(raw_st.get("pam_mf", raw_st.get("PAM_MF", 0.0)), 0.0),
+        pam_md=_to_float(raw_st.get("pam_md", raw_st.get("PAM_MD", 0.0)), 0.0),
+    )
+
+
+def _track_to_dict(tr: TrackConfig, fallback_idx: int) -> dict[str, Any]:
+    return {
+        "index": _to_int(tr.index, fallback_idx),
+        "name": str(tr.name),
+        "duration": max(0.05, _to_float(tr.duration, 1.0)),
+        "audio_path": tr.audio_path,
+        "subtracks": [_subtrack_to_dict(st) for st in (tr.subtracks or [])],
+    }
+
+
+def _track_from_json_dict(raw_tr: dict[str, Any], fallback_idx: int) -> TrackConfig:
+    t_name = str(raw_tr.get("name") or raw_tr.get("m_TrackName") or raw_tr.get("Name") or f"Track-{fallback_idx:02d}")
+    t_dur = max(0.05, _to_float(raw_tr.get("duration", raw_tr.get("m_TrackTime", raw_tr.get("Time", 10.0))), 10.0))
+    t_idx = _to_int(raw_tr.get("index", raw_tr.get("Index", fallback_idx)), fallback_idx)
+    raw_subs = raw_tr.get("subtracks") or raw_tr.get("m_SubTracks") or []
+    if isinstance(raw_subs, dict):
+        items = raw_subs.get("_items") or []
+        size = _to_int(raw_subs.get("_size", len(items)), len(items))
+        sub_dicts = [s for s in items[: max(0, size)] if isinstance(s, dict)]
+    elif isinstance(raw_subs, list):
+        sub_dicts = [s for s in raw_subs if isinstance(s, dict)]
+    else:
+        sub_dicts = []
+    subs = [_subtrack_from_json_dict(sd, s_pos) for s_pos, sd in enumerate(sub_dicts)]
+    audio_path = raw_tr.get("audio_path")
+    if isinstance(audio_path, str) and not audio_path.strip():
+        audio_path = None
+    return TrackConfig(index=t_idx, name=t_name, duration=t_dur, subtracks=subs, audio_path=audio_path)
+
+
+def save_session_json(filepath: str, session: SessionConfig) -> str:
+    abs_fp = os.path.abspath(filepath)
+    if not abs_fp.lower().endswith(".json"):
+        abs_fp += ".json"
+    os.makedirs(os.path.dirname(abs_fp), exist_ok=True)
+    payload = {
+        "format": "estim-player-json",
+        "version": 1,
+        "kind": "session",
+        "name": session.name,
+        "creator": session.creator,
+        "creation": session.creation,
+        "modification": session.modification,
+        "channels": max(1, _to_int(session.channels, 2)),
+        "is_playlist": bool(session.is_playlist),
+        "meter_scale": _to_float(getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE),
+        "tracks": [_track_to_dict(tr, i) for i, tr in enumerate(session.tracks or [])],
+    }
+    with open(abs_fp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    return abs_fp
+
+
+def save_track_json(
+    filepath: str,
+    track: TrackConfig,
+    session_name: str = "Single Track",
+    creator: str = "SmartStim",
+    meter_scale: float = ALASS2_METER_SCALE,
+) -> str:
+    abs_fp = os.path.abspath(filepath)
+    if not abs_fp.lower().endswith(".json"):
+        abs_fp += ".json"
+    os.makedirs(os.path.dirname(abs_fp), exist_ok=True)
+    payload = {
+        "format": "estim-player-json",
+        "version": 1,
+        "kind": "track",
+        "session_name": session_name,
+        "creator": creator,
+        "meter_scale": _to_float(meter_scale, ALASS2_METER_SCALE),
+        "track": _track_to_dict(track, _to_int(track.index, 0)),
+    }
+    with open(abs_fp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    return abs_fp
+
+
+def load_json_session_or_track(filepath: str) -> SessionConfig:
+    abs_fp = os.path.abspath(filepath)
+    with open(abs_fp, "r", encoding="utf-8-sig") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("Ungültiges JSON-Format: Root muss ein Objekt sein.")
+
+    kind = str(data.get("kind") or "").strip().lower()
+    default_scale = _get_meter_scale_for_path(abs_fp)
+    meter_scale = _to_float(data.get("meter_scale", default_scale), default_scale)
+
+    if kind == "track" or (isinstance(data.get("track"), dict) and "tracks" not in data):
+        raw_tr = data.get("track") if isinstance(data.get("track"), dict) else data
+        tr = _track_from_json_dict(raw_tr, _to_int(raw_tr.get("index", 0), 0))
+        sess_name = str(data.get("session_name") or data.get("name") or tr.name or os.path.splitext(os.path.basename(abs_fp))[0])
+        creator = str(data.get("creator") or "SmartStim")
+        ch_count = max(2, len(tr.subtracks))
+        return SessionConfig(
+            name=sess_name,
+            channels=ch_count,
+            tracks=[tr],
+            is_playlist=False,
+            creator=creator,
+            meter_scale=meter_scale,
+        )
+
+    sess_name = str(data.get("name") or data.get("Session_Name") or os.path.splitext(os.path.basename(abs_fp))[0])
+    creator = str(data.get("creator") or data.get("Creator") or "SmartStim")
+    creation = str(data.get("creation") or "")
+    modification = str(data.get("modification") or "")
+    is_playlist = bool(data.get("is_playlist", False))
+
+    raw_tracks = data.get("tracks")
+    if raw_tracks is None and isinstance(data.get("player_export"), dict):
+        raw_tracks = data["player_export"].get("tracks")
+    if raw_tracks is None:
+        raw_tracks = data.get("m_Tracks") or []
+
+    if isinstance(raw_tracks, dict):
+        items = raw_tracks.get("_items") or []
+        size = _to_int(raw_tracks.get("_size", len(items)), len(items))
+        track_dicts = [t for t in items[: max(0, size)] if isinstance(t, dict)]
+    elif isinstance(raw_tracks, list):
+        track_dicts = [t for t in raw_tracks if isinstance(t, dict)]
+    else:
+        track_dicts = []
+
+    tracks = [_track_from_json_dict(td, i) for i, td in enumerate(track_dicts)]
+    channels = _to_int(data.get("channels", data.get("m_Channels", 2)), 2)
+    if tracks:
+        channels = max(1, channels, max((len(t.subtracks) for t in tracks), default=0))
+
+    return SessionConfig(
+        name=sess_name,
+        channels=max(1, channels),
+        tracks=tracks,
+        is_playlist=is_playlist,
+        creator=creator,
+        creation=creation,
+        modification=modification,
+        meter_scale=meter_scale,
+    )
+
+
 def load_session_or_playlist(filepath: str) -> SessionConfig:
     ext = os.path.splitext(filepath)[1].lower()
+    if ext == ".json":
+        return load_json_session_or_track(filepath)
+    if ext == ".json":
+        return load_json_session_or_track(filepath)
     if ext == ".smrtstm2":
         if _load_smartstim2_file_module is None:
             raise RuntimeError("Modul 'smrtstm2_loader.py' wurde nicht gefunden.")
@@ -1971,7 +2365,12 @@ class _ChannelEditorCard(ctk.CTkFrame):
 class SessionCreatorDialog(ctk.CTkToplevel):
     """Plugin dialog to create or edit sessions via form or raw S-Expression text (.alass2)."""
 
-    def __init__(self, master: "EStimPlayerApp", base_session: Optional[SessionConfig] = None):
+    def __init__(
+        self,
+        master: "EStimPlayerApp",
+        base_session: Optional[SessionConfig] = None,
+        initial_track_idx: int = 0,
+    ):
         super().__init__(master=master)
         self.player_app = master
         self.lang = master.language if master.language in VALID_LANGUAGES else "en"
@@ -2033,7 +2432,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         self.track_scroll.grid(row=1, column=0, padx=8, pady=4, sticky="nsew")
 
         t_btn_bar = ctk.CTkFrame(left_pane, fg_color="transparent")
-        t_btn_bar.grid(row=2, column=0, padx=8, pady=(4, 8), sticky="ew")
+        t_btn_bar.grid(row=2, column=0, padx=8, pady=(4, 4), sticky="ew")
         t_btn_bar.grid_columnconfigure((0, 1, 2), weight=1)
         ctk.CTkButton(t_btn_bar, text=self._t("creator_add_track"), command=self._add_track).grid(
             row=0, column=0, padx=(0, 2), sticky="ew"
@@ -2044,6 +2443,12 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         ctk.CTkButton(t_btn_bar, text=self._t("creator_del_track"), command=self._delete_track).grid(
             row=0, column=2, padx=(2, 0), sticky="ew"
         )
+
+        ctk.CTkButton(
+            left_pane,
+            text="Track als .json" if self.lang == "de" else "Track as .json",
+            command=self._export_selected_track_json,
+        ).grid(row=3, column=0, padx=8, pady=(0, 8), sticky="ew")
 
         right_pane = ctk.CTkScrollableFrame(tab_form)
         right_pane.grid(row=0, column=1, padx=(6, 4), pady=4, sticky="nsew")
@@ -2118,7 +2523,20 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         )
 
         self._rebuild_track_list()
-        self._load_track_to_form(0)
+        start_idx = 0
+        if self._tracks:
+            start_idx = max(0, min(_to_int(initial_track_idx, 0), len(self._tracks) - 1))
+        self._load_track_to_form(start_idx)
+        if start_idx > 0 and start_idx < len(self._track_buttons):
+            def _scroll_to_start():
+                try:
+                    self.track_scroll.update_idletasks()
+                    canvas = getattr(self.track_scroll, "_parent_canvas", None)
+                    if canvas is not None:
+                        canvas.yview_moveto(start_idx / max(1, len(self._track_buttons)))
+                except Exception:
+                    pass
+            self.after(0, _scroll_to_start)
         self._sync_form_to_raw()
 
     def _t(self, key: str, **kwargs) -> str:
@@ -2219,22 +2637,22 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                     )
                 cloned.append(
                     TrackConfig(
-                        index=tr.index if tr.index else idx + 1,
+                        index=tr.index if tr.index is not None else idx,
                         name=tr.name,
                         duration=max(0.05, _to_float(tr.duration, 60.0)),
                         subtracks=subs[:2],
                     )
                 )
             return cloned
-        return [self._default_track(1)]
+        return [self._default_track(0)]
 
     def _store_form_to_track(self, idx: int):
         if not (0 <= idx < len(self._tracks)):
             return
         tr = self._tracks[idx]
-        tr.name = self.entry_track_name.get().strip() or f"Track-{idx + 1}"
+        tr.name = self.entry_track_name.get().strip() or f"Track-{idx}"
         tr.duration = max(0.05, _to_float(self.entry_track_time.get().strip(), 60.0))
-        tr.index = _to_int(self.entry_track_num.get().strip(), idx + 1)
+        tr.index = _to_int(self.entry_track_num.get().strip(), idx)
         tr.subtracks = [self.card_ch0.build_subtrack(0), self.card_ch1.build_subtrack(1)]
 
     def _load_track_to_form(self, idx: int):
@@ -2271,7 +2689,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         for i, tr in enumerate(self._tracks):
             btn = ctk.CTkButton(
                 self.track_scroll,
-                text=f"{i + 1:02d} | {tr.name} ({_fmt_num(tr.duration)}s)",
+                text=f"{i:02d} | {tr.name} ({_fmt_num(tr.duration)}s)",
                 anchor="w",
                 fg_color=("gray75", "gray25"),
                 command=lambda idx=i: self._select_track(idx),
@@ -2287,7 +2705,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
 
     def _add_track(self):
         self._store_form_to_track(self._selected_idx)
-        next_num = len(self._tracks) + 1
+        next_num = len(self._tracks)
         self._tracks.append(self._default_track(next_num))
         self._rebuild_track_list()
         self._load_track_to_form(len(self._tracks) - 1)
@@ -2295,7 +2713,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
     def _duplicate_track(self):
         self._store_form_to_track(self._selected_idx)
         src = self._tracks[self._selected_idx]
-        next_num = len(self._tracks) + 1
+        next_num = len(self._tracks)
         copy_tr = TrackConfig(
             index=next_num,
             name=f"{src.name} Copy",
@@ -2313,6 +2731,43 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         next_idx = min(self._selected_idx, len(self._tracks) - 1)
         self._rebuild_track_list()
         self._load_track_to_form(next_idx)
+
+    def _export_selected_track_json(self):
+        if not (0 <= self._selected_idx < len(self._tracks)):
+            return
+        self._store_form_to_track(self._selected_idx)
+        tr = self._tracks[self._selected_idx]
+        s_name = self.entry_session_name.get().strip() or "Custom Session"
+        creator = self.entry_creator.get().strip() or "SmartStim"
+        start_dir = self.player_app.last_dir if os.path.isdir(self.player_app.last_dir) else os.path.expanduser("~")
+        default_name = f"{self._selected_idx:02d}_{sanitize_filename(tr.name)}.json"
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Track als .json speichern" if self.lang == "de" else "Save Track as .json",
+            initialdir=start_dir,
+            initialfile=default_name,
+            defaultextension=".json",
+            filetypes=[("JSON Session / Track", "*.json"), (self._t("filter_all_files"), "*.*")],
+        )
+        if not target:
+            return
+        saved_fp = save_track_json(
+            target,
+            tr,
+            session_name=s_name,
+            creator=creator,
+            meter_scale=ALASS2_METER_SCALE,
+        )
+        self.player_app.last_dir = os.path.dirname(saved_fp)
+        self.player_app._persist_current_settings()
+        self.lbl_err.configure(
+            text=(
+                f"Track gespeichert: {os.path.basename(saved_fp)}"
+                if self.lang == "de"
+                else f"Track saved: {os.path.basename(saved_fp)}"
+            ),
+            text_color="#2ecc71",
+        )
 
     def _collect_form_session(self) -> Optional[SessionConfig]:
         self._store_form_to_track(self._selected_idx)
@@ -3104,6 +3559,15 @@ class EStimPlayerApp(ctk.CTk):
         file_menu.add_command(label=self._t("menu_open_session"), command=self.on_open_file)
         file_menu.add_command(label=self._t("menu_create_session"), command=self.open_session_creator)
         file_menu.add_separator()
+        file_menu.add_command(
+            label="Session als .json speichern..." if self.language == "de" else "Save Session as .json...",
+            command=self.on_save_session_json,
+        )
+        file_menu.add_command(
+            label="Aktuellen Track als .json speichern..." if self.language == "de" else "Save Current Track as .json...",
+            command=self.on_save_track_json,
+        )
+        file_menu.add_separator()
         file_menu.add_command(label=self._t("menu_export_track"), command=self.on_export_track_flac)
         file_menu.add_command(label=self._t("menu_export_all_tracks"), command=self.on_export_all_tracks_flac)
         file_menu.add_command(label=self._t("menu_export_session"), command=self.on_export_session_flac)
@@ -3123,7 +3587,12 @@ class EStimPlayerApp(ctk.CTk):
     def open_session_creator(self):
         with self._lock:
             cur_session = self.session
-        SessionCreatorDialog(self, base_session=cur_session)
+            cur_idx = _to_int(self.current_track_idx, 0)
+        if cur_session and cur_session.tracks:
+            cur_idx = max(0, min(cur_idx, len(cur_session.tracks) - 1))
+        else:
+            cur_idx = 0
+        SessionCreatorDialog(self, base_session=cur_session, initial_track_idx=cur_idx)
 
     def _bind_track_button_events(self, btn: ctk.CTkButton, idx: int):
         btn.unbind("<Double-Button-1>")
@@ -3882,6 +4351,69 @@ class EStimPlayerApp(ctk.CTk):
         self._refresh_session_progress_from_state()
         self.lbl_status.configure(text=self._t("status_loop_mode", mode=self._loop_key_to_display(valid_key)))
 
+    def on_save_session_json(self):
+        if not self.session:
+            self.lbl_status.configure(text=self._t("status_no_session_session"))
+            return
+        start_dir = self.last_dir if os.path.isdir(self.last_dir) else os.path.expanduser("~")
+        default_name = f"{sanitize_filename(self.session.name)}_session.json"
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Session als .json speichern" if self.language == "de" else "Save Session as .json",
+            initialdir=start_dir,
+            initialfile=default_name,
+            defaultextension=".json",
+            filetypes=[("JSON Session / Track", "*.json"), (self._t("filter_all_files"), "*.*")],
+        )
+        if not target:
+            return
+        saved_fp = save_session_json(target, self.session)
+        self.last_dir = os.path.dirname(saved_fp)
+        self._persist_current_settings()
+        msg = (
+            f"Session gespeichert: {os.path.basename(saved_fp)} ({saved_fp})"
+            if self.language == "de"
+            else f"Session saved: {os.path.basename(saved_fp)} ({saved_fp})"
+        )
+        self.lbl_status.configure(text=msg)
+
+    def on_save_track_json(self):
+        if not self.session or not self.session.tracks:
+            self.lbl_status.configure(text=self._t("status_no_session_track"))
+            return
+        with self._lock:
+            t_idx = _to_int(self.current_track_idx, 0)
+        if not (0 <= t_idx < len(self.session.tracks)):
+            t_idx = 0
+        track = self.session.tracks[t_idx]
+        start_dir = self.last_dir if os.path.isdir(self.last_dir) else os.path.expanduser("~")
+        default_name = f"{t_idx:02d}_{sanitize_filename(track.name)}.json"
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="Track als .json speichern" if self.language == "de" else "Save Track as .json",
+            initialdir=start_dir,
+            initialfile=default_name,
+            defaultextension=".json",
+            filetypes=[("JSON Session / Track", "*.json"), (self._t("filter_all_files"), "*.*")],
+        )
+        if not target:
+            return
+        saved_fp = save_track_json(
+            target,
+            track,
+            session_name=self.session.name,
+            creator=self.session.creator,
+            meter_scale=getattr(self.session, "meter_scale", ALASS2_METER_SCALE),
+        )
+        self.last_dir = os.path.dirname(saved_fp)
+        self._persist_current_settings()
+        msg = (
+            f"Track gespeichert: {os.path.basename(saved_fp)} ({saved_fp})"
+            if self.language == "de"
+            else f"Track saved: {os.path.basename(saved_fp)} ({saved_fp})"
+        )
+        self.lbl_status.configure(text=msg)
+
     def on_open_file(self):
         start_dir = self.last_dir if os.path.isdir(self.last_dir) else os.path.expanduser("~")
         filepath = filedialog.askopenfilename(
@@ -3891,8 +4423,9 @@ class EStimPlayerApp(ctk.CTk):
             filetypes=[
                 (
                     self._t("filter_all_supported"),
-                    "*.SmrtStm2 *.smrtstm2 *.SmrtStm4 *.alass2 *.flac *.m3u *.m3u8 *.xml *.seq *.sexp *.lisp",
+                    "*.json *.SmrtStm2 *.smrtstm2 *.SmrtStm4 *.alass2 *.flac *.m3u *.m3u8 *.xml *.seq *.sexp *.lisp",
                 ),
+                ("JSON Session / Track", "*.json"),
                 (self._t("filter_flac"), "*.flac"),
                 (self._t("filter_alass2"), "*.alass2"),
                 ("SmartStim2 Session", "*.SmrtStm2 *.smrtstm2"),
