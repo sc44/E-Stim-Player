@@ -17,11 +17,16 @@ import numpy as np
 import sounddevice as sd
 
 try:
+    from smrtstm2_loader import load_smartstim2_file as _load_smartstim2_file_module
+except ImportError:
+    _load_smartstim2_file_module = None
+
+try:
     import soundfile as sf
 except ImportError:
     sf = None
 
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -395,7 +400,7 @@ def _get_meter_scale_for_path(filepath: Optional[str]) -> float:
         return OGG_METER_SCALE
     if ext == ".alass2":
         return ALASS2_METER_SCALE
-    if ext == ".smrtstm4":
+    if ext in (".smrtstm2", ".smrtstm4"):
         return SMRTSTM4_METER_SCALE
     return DEFAULT_AUDIO_METER_SCALE
 
@@ -1131,6 +1136,21 @@ def load_sexp_session(filepath: str) -> SessionConfig:
 
 def load_session_or_playlist(filepath: str) -> SessionConfig:
     ext = os.path.splitext(filepath)[1].lower()
+    if ext == ".smrtstm2":
+        if _load_smartstim2_file_module is None:
+            raise RuntimeError("Modul 'smrtstm2_loader.py' wurde nicht gefunden.")
+        return _load_smartstim2_file_module(
+            filepath,
+            session_cls=SessionConfig,
+            track_cls=TrackConfig,
+            subtrack_cls=SubtrackConfig,
+            meter_scale=SMRTSTM4_METER_SCALE,
+            to_float=_to_float,
+            to_int=_to_int,
+            parse_bool=parse_bool,
+            normalize_wave_type=_normalize_wave_type,
+            sexp_loader=load_sexp_session,
+        )
     if ext in AUDIO_FILE_EXTENSIONS:
         return load_single_audio_file(filepath)
     if ext in (".m3u", ".m3u8"):
@@ -3871,10 +3891,11 @@ class EStimPlayerApp(ctk.CTk):
             filetypes=[
                 (
                     self._t("filter_all_supported"),
-                    "*.SmrtStm4 *.alass2 *.flac *.m3u *.m3u8 *.xml *.seq *.sexp *.lisp",
+                    "*.SmrtStm2 *.smrtstm2 *.SmrtStm4 *.alass2 *.flac *.m3u *.m3u8 *.xml *.seq *.sexp *.lisp",
                 ),
                 (self._t("filter_flac"), "*.flac"),
                 (self._t("filter_alass2"), "*.alass2"),
+                ("SmartStim2 Session", "*.SmrtStm2 *.smrtstm2"),
                 (self._t("filter_smartstim"), "*.SmrtStm4 *.xml"),
                 (self._t("filter_m3u"), "*.m3u *.m3u8"),
                 (self._t("filter_all_files"), "*.*"),
