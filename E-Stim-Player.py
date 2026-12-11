@@ -26,7 +26,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "1.6"
+APP_VERSION = "1.7"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -53,12 +53,14 @@ WAVE_LABELS: dict[str, dict[str, str]] = {
 
 DEFAULT_SAMPLE_RATE = 44100
 BLOCKSIZE = 2048
-FLAC_METER_SCALE = 0.5
-WAV_METER_SCALE = 0.5
-OGG_METER_SCALE = 0.5
+FLAC_METER_SCALE = 0.67
+WAV_METER_SCALE = 0.67
+OGG_METER_SCALE = 0.67
 ALASS2_METER_SCALE = 1.99
+SMRTSTM2_METER_SCALE = 1.99
 SMRTSTM4_METER_SCALE = 1.99
-DEFAULT_AUDIO_METER_SCALE = 0.5
+JSON_METER_SCALE = 1.99
+DEFAULT_AUDIO_METER_SCALE = 0.67
 AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
@@ -400,8 +402,12 @@ def _get_meter_scale_for_path(filepath: Optional[str]) -> float:
         return OGG_METER_SCALE
     if ext == ".alass2":
         return ALASS2_METER_SCALE
-    if ext in (".smrtstm2", ".smrtstm4"):
+    if ext == ".smrtstm2":
+        return SMRTSTM2_METER_SCALE
+    if ext == ".smrtstm4":
         return SMRTSTM4_METER_SCALE
+    if ext == ".json":
+        return JSON_METER_SCALE
     return DEFAULT_AUDIO_METER_SCALE
 
 
@@ -1232,7 +1238,6 @@ def save_session_json(filepath: str, session: SessionConfig) -> str:
         "modification": session.modification,
         "channels": max(1, _to_int(session.channels, 2)),
         "is_playlist": bool(session.is_playlist),
-        "meter_scale": _to_float(getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE),
         "tracks": [_track_to_dict(tr, i) for i, tr in enumerate(session.tracks or [])],
     }
     with open(abs_fp, "w", encoding="utf-8") as f:
@@ -1245,7 +1250,7 @@ def save_track_json(
     track: TrackConfig,
     session_name: str = "Single Track",
     creator: str = "SmartStim",
-    meter_scale: float = ALASS2_METER_SCALE,
+    meter_scale: float = JSON_METER_SCALE,
 ) -> str:
     abs_fp = os.path.abspath(filepath)
     if not abs_fp.lower().endswith(".json"):
@@ -1257,7 +1262,6 @@ def save_track_json(
         "kind": "track",
         "session_name": session_name,
         "creator": creator,
-        "meter_scale": _to_float(meter_scale, ALASS2_METER_SCALE),
         "track": _track_to_dict(track, _to_int(track.index, 0)),
     }
     with open(abs_fp, "w", encoding="utf-8") as f:
@@ -1273,8 +1277,7 @@ def load_json_session_or_track(filepath: str) -> SessionConfig:
         raise ValueError("Ungültiges JSON-Format: Root muss ein Objekt sein.")
 
     kind = str(data.get("kind") or "").strip().lower()
-    default_scale = _get_meter_scale_for_path(abs_fp)
-    meter_scale = _to_float(data.get("meter_scale", default_scale), default_scale)
+    meter_scale = _get_meter_scale_for_path(abs_fp)
 
     if kind == "track" or (isinstance(data.get("track"), dict) and "tracks" not in data):
         raw_tr = data.get("track") if isinstance(data.get("track"), dict) else data
@@ -1427,7 +1430,6 @@ def save_session_json(filepath: str, session: SessionConfig) -> str:
         "modification": session.modification,
         "channels": max(1, _to_int(session.channels, 2)),
         "is_playlist": bool(session.is_playlist),
-        "meter_scale": _to_float(getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE),
         "tracks": [_track_to_dict(tr, i) for i, tr in enumerate(session.tracks or [])],
     }
     with open(abs_fp, "w", encoding="utf-8") as f:
@@ -1452,7 +1454,6 @@ def save_track_json(
         "kind": "track",
         "session_name": session_name,
         "creator": creator,
-        "meter_scale": _to_float(meter_scale, ALASS2_METER_SCALE),
         "track": _track_to_dict(track, _to_int(track.index, 0)),
     }
     with open(abs_fp, "w", encoding="utf-8") as f:
@@ -1468,8 +1469,7 @@ def load_json_session_or_track(filepath: str) -> SessionConfig:
         raise ValueError("Ungültiges JSON-Format: Root muss ein Objekt sein.")
 
     kind = str(data.get("kind") or "").strip().lower()
-    default_scale = _get_meter_scale_for_path(abs_fp)
-    meter_scale = _to_float(data.get("meter_scale", default_scale), default_scale)
+    meter_scale = _get_meter_scale_for_path(abs_fp)
 
     if kind == "track" or (isinstance(data.get("track"), dict) and "tracks" not in data):
         raw_tr = data.get("track") if isinstance(data.get("track"), dict) else data
@@ -1538,7 +1538,7 @@ def load_session_or_playlist(filepath: str) -> SessionConfig:
             session_cls=SessionConfig,
             track_cls=TrackConfig,
             subtrack_cls=SubtrackConfig,
-            meter_scale=SMRTSTM4_METER_SCALE,
+            meter_scale=SMRTSTM2_METER_SCALE,
             to_float=_to_float,
             to_int=_to_int,
             parse_bool=parse_bool,
@@ -2756,7 +2756,6 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             tr,
             session_name=s_name,
             creator=creator,
-            meter_scale=ALASS2_METER_SCALE,
         )
         self.player_app.last_dir = os.path.dirname(saved_fp)
         self.player_app._persist_current_settings()
