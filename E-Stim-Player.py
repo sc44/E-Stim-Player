@@ -26,7 +26,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "1.7"
+APP_VERSION = "1.8"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -509,6 +509,24 @@ def _apply_export_gain(stereo_arr: np.ndarray, gain: float) -> np.ndarray:
     return np.ascontiguousarray(out, dtype=np.float32)
 
 
+def _compute_channel_vol_pct(st: Optional[SubtrackConfig], elapsed_sec: float) -> float:
+    if st is None:
+        return 0.0
+    t = max(0.0, _to_float(elapsed_sec, 0.0))
+    st_vol = _to_float(st.vol, 0.0)
+    vol_start_pct = st_vol * 100.0 if 0.0 < st_vol <= 1.0 else st_vol
+    vol_start_pct = max(0.0, min(100.0, vol_start_pct))
+    st_vol_c = _to_float(st.vol_c, 0.0)
+    ramp_sec = max(0.0, _to_float(st.vol_ramp_sec, 0.0))
+    if abs(st_vol_c) > 1e-9:
+        cur_pct = vol_start_pct + st_vol_c * t
+    elif ramp_sec > 0.0:
+        prog = max(0.0, min(1.0, t / ramp_sec))
+        cur_pct = vol_start_pct + (100.0 - vol_start_pct) * prog
+    else:
+        cur_pct = vol_start_pct
+    return max(0.0, min(100.0, cur_pct))
+
 def _format_pan_label(pan: float) -> str:
     p = max(-1.0, min(1.0, _to_float(pan, 0.0)))
     pct = int(round(abs(p) * 100))
@@ -937,6 +955,11 @@ def load_session_xml(filepath: str) -> SessionConfig:
     ext_lower = os.path.splitext(filepath)[1].lower()
     meter_scale = SMRTSTM4_METER_SCALE if ext_lower == ".smrtstm4" else _get_meter_scale_for_path(filepath)
 
+    for tr in tracks:
+        for st in tr.subtracks:
+            if 0.0 < abs(st.vol_c) < 0.05:
+                st.vol_c = round(st.vol_c * 100.0, 6)
+
     return SessionConfig(
         name=session_name,
         channels=max(1, channels),
@@ -1333,207 +1356,14 @@ def load_json_session_or_track(filepath: str) -> SessionConfig:
 
 
 
-def _subtrack_to_dict(st: SubtrackConfig) -> dict[str, Any]:
-    return {
-        "index": _to_int(st.index, 0),
-        "bf": _to_float(st.bf, 0.0) if st.bf is not None else None,
-        "vol": _to_float(st.vol, 0.0),
-        "vol_c": _to_float(st.vol_c, 0.0),
-        "vol_ramp_sec": max(0.0, _to_float(st.vol_ramp_sec, 0.0)),
-        "t_on": _to_float(st.t_on, 0.0) if st.t_on is not None else None,
-        "t_off": _to_float(st.t_off, 0.0) if st.t_off is not None else None,
-        "t_att": _to_float(st.t_att, 0.0),
-        "wave_type": _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine"),
-        "lfo_wave_type": _normalize_wave_type(getattr(st, "lfo_wave_type", "sine"), "sine"),
-        "bfm_act": bool(st.bfm_act),
-        "bfm_mf": _to_float(st.bfm_mf, 0.0),
-        "bfm_md": _to_float(st.bfm_md, 0.0),
-        "pam_act": bool(st.pam_act),
-        "pam_mf": _to_float(st.pam_mf, 0.0),
-        "pam_md": _to_float(st.pam_md, 0.0),
-    }
-
-
-def _subtrack_from_json_dict(raw_st: dict[str, Any], fallback_idx: int) -> SubtrackConfig:
-    bf_raw = raw_st.get("bf", raw_st.get("BF"))
-    ton_raw = raw_st.get("t_on", raw_st.get("TOn"))
-    toff_raw = raw_st.get("t_off", raw_st.get("TOff"))
-    vol_raw = _to_float(raw_st.get("vol", raw_st.get("Vol", 0.0)), 0.0)
-    vol_norm = max(0.0, min(1.0, vol_raw / 100.0 if vol_raw > 1.0 else vol_raw))
-    wave_val = _normalize_wave_type(raw_st.get("wave_type", raw_st.get("wave", raw_st.get("Wave", "sine"))), "sine")
-    lfo_val = _normalize_wave_type(
-        raw_st.get("lfo_wave_type", raw_st.get("lfo_wave", raw_st.get("LFOWave", wave_val))),
-        wave_val,
-    )
-    return SubtrackConfig(
-        index=_to_int(raw_st.get("index", raw_st.get("Index", fallback_idx)), fallback_idx),
-        bf=_to_float(bf_raw, 0.0) if bf_raw is not None else None,
-        vol=vol_norm,
-        vol_c=_to_float(raw_st.get("vol_c", raw_st.get("volc", raw_st.get("VolC", 0.0))), 0.0),
-        vol_ramp_sec=max(0.0, _to_float(raw_st.get("vol_ramp_sec", raw_st.get("vol_ramp", raw_st.get("VolRamp", 0.0))), 0.0)),
-        t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
-        t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
-        t_att=_to_float(raw_st.get("t_att", raw_st.get("TAtt", 0.0)), 0.0),
-        wave_type=wave_val,
-        lfo_wave_type=lfo_val,
-        bfm_act=parse_bool(raw_st.get("bfm_act", raw_st.get("BFM_Act", False)), False),
-        bfm_mf=_to_float(raw_st.get("bfm_mf", raw_st.get("BFM_MF", 0.0)), 0.0),
-        bfm_md=_to_float(raw_st.get("bfm_md", raw_st.get("BFM_MD", 0.0)), 0.0),
-        pam_act=parse_bool(raw_st.get("pam_act", raw_st.get("PAM_Act", False)), False),
-        pam_mf=_to_float(raw_st.get("pam_mf", raw_st.get("PAM_MF", 0.0)), 0.0),
-        pam_md=_to_float(raw_st.get("pam_md", raw_st.get("PAM_MD", 0.0)), 0.0),
-    )
-
-
-def _track_to_dict(tr: TrackConfig, fallback_idx: int) -> dict[str, Any]:
-    return {
-        "index": _to_int(tr.index, fallback_idx),
-        "name": str(tr.name),
-        "duration": max(0.05, _to_float(tr.duration, 1.0)),
-        "audio_path": tr.audio_path,
-        "subtracks": [_subtrack_to_dict(st) for st in (tr.subtracks or [])],
-    }
-
-
-def _track_from_json_dict(raw_tr: dict[str, Any], fallback_idx: int) -> TrackConfig:
-    t_name = str(raw_tr.get("name") or raw_tr.get("m_TrackName") or raw_tr.get("Name") or f"Track-{fallback_idx:02d}")
-    t_dur = max(0.05, _to_float(raw_tr.get("duration", raw_tr.get("m_TrackTime", raw_tr.get("Time", 10.0))), 10.0))
-    t_idx = _to_int(raw_tr.get("index", raw_tr.get("Index", fallback_idx)), fallback_idx)
-    raw_subs = raw_tr.get("subtracks") or raw_tr.get("m_SubTracks") or []
-    if isinstance(raw_subs, dict):
-        items = raw_subs.get("_items") or []
-        size = _to_int(raw_subs.get("_size", len(items)), len(items))
-        sub_dicts = [s for s in items[: max(0, size)] if isinstance(s, dict)]
-    elif isinstance(raw_subs, list):
-        sub_dicts = [s for s in raw_subs if isinstance(s, dict)]
-    else:
-        sub_dicts = []
-    subs = [_subtrack_from_json_dict(sd, s_pos) for s_pos, sd in enumerate(sub_dicts)]
-    audio_path = raw_tr.get("audio_path")
-    if isinstance(audio_path, str) and not audio_path.strip():
-        audio_path = None
-    return TrackConfig(index=t_idx, name=t_name, duration=t_dur, subtracks=subs, audio_path=audio_path)
-
-
-def save_session_json(filepath: str, session: SessionConfig) -> str:
-    abs_fp = os.path.abspath(filepath)
-    if not abs_fp.lower().endswith(".json"):
-        abs_fp += ".json"
-    os.makedirs(os.path.dirname(abs_fp), exist_ok=True)
-    payload = {
-        "format": "estim-player-json",
-        "version": 1,
-        "kind": "session",
-        "name": session.name,
-        "creator": session.creator,
-        "creation": session.creation,
-        "modification": session.modification,
-        "channels": max(1, _to_int(session.channels, 2)),
-        "is_playlist": bool(session.is_playlist),
-        "tracks": [_track_to_dict(tr, i) for i, tr in enumerate(session.tracks or [])],
-    }
-    with open(abs_fp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
-    return abs_fp
-
-
-def save_track_json(
-    filepath: str,
-    track: TrackConfig,
-    session_name: str = "Single Track",
-    creator: str = "SmartStim",
-    meter_scale: float = ALASS2_METER_SCALE,
-) -> str:
-    abs_fp = os.path.abspath(filepath)
-    if not abs_fp.lower().endswith(".json"):
-        abs_fp += ".json"
-    os.makedirs(os.path.dirname(abs_fp), exist_ok=True)
-    payload = {
-        "format": "estim-player-json",
-        "version": 1,
-        "kind": "track",
-        "session_name": session_name,
-        "creator": creator,
-        "track": _track_to_dict(track, _to_int(track.index, 0)),
-    }
-    with open(abs_fp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
-    return abs_fp
-
-
-def load_json_session_or_track(filepath: str) -> SessionConfig:
-    abs_fp = os.path.abspath(filepath)
-    with open(abs_fp, "r", encoding="utf-8-sig") as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        raise ValueError("Ungültiges JSON-Format: Root muss ein Objekt sein.")
-
-    kind = str(data.get("kind") or "").strip().lower()
-    meter_scale = _get_meter_scale_for_path(abs_fp)
-
-    if kind == "track" or (isinstance(data.get("track"), dict) and "tracks" not in data):
-        raw_tr = data.get("track") if isinstance(data.get("track"), dict) else data
-        tr = _track_from_json_dict(raw_tr, _to_int(raw_tr.get("index", 0), 0))
-        sess_name = str(data.get("session_name") or data.get("name") or tr.name or os.path.splitext(os.path.basename(abs_fp))[0])
-        creator = str(data.get("creator") or "SmartStim")
-        ch_count = max(2, len(tr.subtracks))
-        return SessionConfig(
-            name=sess_name,
-            channels=ch_count,
-            tracks=[tr],
-            is_playlist=False,
-            creator=creator,
-            meter_scale=meter_scale,
-        )
-
-    sess_name = str(data.get("name") or data.get("Session_Name") or os.path.splitext(os.path.basename(abs_fp))[0])
-    creator = str(data.get("creator") or data.get("Creator") or "SmartStim")
-    creation = str(data.get("creation") or "")
-    modification = str(data.get("modification") or "")
-    is_playlist = bool(data.get("is_playlist", False))
-
-    raw_tracks = data.get("tracks")
-    if raw_tracks is None and isinstance(data.get("player_export"), dict):
-        raw_tracks = data["player_export"].get("tracks")
-    if raw_tracks is None:
-        raw_tracks = data.get("m_Tracks") or []
-
-    if isinstance(raw_tracks, dict):
-        items = raw_tracks.get("_items") or []
-        size = _to_int(raw_tracks.get("_size", len(items)), len(items))
-        track_dicts = [t for t in items[: max(0, size)] if isinstance(t, dict)]
-    elif isinstance(raw_tracks, list):
-        track_dicts = [t for t in raw_tracks if isinstance(t, dict)]
-    else:
-        track_dicts = []
-
-    tracks = [_track_from_json_dict(td, i) for i, td in enumerate(track_dicts)]
-    channels = _to_int(data.get("channels", data.get("m_Channels", 2)), 2)
-    if tracks:
-        channels = max(1, channels, max((len(t.subtracks) for t in tracks), default=0))
-
-    return SessionConfig(
-        name=sess_name,
-        channels=max(1, channels),
-        tracks=tracks,
-        is_playlist=is_playlist,
-        creator=creator,
-        creation=creation,
-        modification=modification,
-        meter_scale=meter_scale,
-    )
-
-
 def load_session_or_playlist(filepath: str) -> SessionConfig:
     ext = os.path.splitext(filepath)[1].lower()
-    if ext == ".json":
-        return load_json_session_or_track(filepath)
     if ext == ".json":
         return load_json_session_or_track(filepath)
     if ext == ".smrtstm2":
         if _load_smartstim2_file_module is None:
             raise RuntimeError("Modul 'smrtstm2_loader.py' wurde nicht gefunden.")
-        return _load_smartstim2_file_module(
+        _smrt2_sess = _load_smartstim2_file_module(
             filepath,
             session_cls=SessionConfig,
             track_cls=TrackConfig,
@@ -1545,6 +1375,11 @@ def load_session_or_playlist(filepath: str) -> SessionConfig:
             normalize_wave_type=_normalize_wave_type,
             sexp_loader=load_sexp_session,
         )
+        for tr in _smrt2_sess.tracks:
+            for st in tr.subtracks:
+                if 0.0 < abs(st.vol_c) < 0.05:
+                    st.vol_c = round(st.vol_c * 100.0, 6)
+        return _smrt2_sess
     if ext in AUDIO_FILE_EXTENSIONS:
         return load_single_audio_file(filepath)
     if ext in (".m3u", ".m3u8"):
@@ -3421,6 +3256,7 @@ class EStimPlayerApp(ctk.CTk):
         self.current_track_idx = 0
         self.track_elapsed = 0.0
         self._latest_meter_levels = (0.0, 0.0)
+        self._latest_lr_vol_pct = (0.0, 0.0)
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._play_thread: Optional[threading.Thread] = None
@@ -3543,13 +3379,77 @@ class EStimPlayerApp(ctk.CTk):
             track_dur_sec=tr_dur,
         )
 
+    def _apply_detail_box_vol_lines(self):
+        box = getattr(self, "detail_box", None)
+        if box is None:
+            return
+        try:
+            if not box.winfo_exists():
+                return
+            cur = box.get("1.0", "end-1c")
+            if "Vol L:" not in cur and "Vol R:" not in cur:
+                return
+            l_str = getattr(self, "_last_detail_vol_l", "  0.00")
+            r_str = getattr(self, "_last_detail_vol_r", "  0.00")
+            out_lines = []
+            for ln in cur.splitlines():
+                s = ln.lstrip()
+                if s.startswith("Vol L:"):
+                    out_lines.append(f"  Vol L: {l_str}")
+                elif s.startswith("Vol R:"):
+                    out_lines.append(f"  Vol R: {r_str}")
+                else:
+                    out_lines.append(ln)
+            new_txt = "\n".join(out_lines)
+            if new_txt != cur:
+                box.configure(state="normal")
+                box.delete("1.0", "end")
+                box.insert("1.0", new_txt)
+                box.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _sync_detail_box_lr_vol(self, left_pct: float, right_pct: float):
+        box = getattr(self, "detail_box", None)
+        if box is None:
+            return
+        try:
+            if not box.winfo_exists():
+                return
+            cur = box.get("1.0", "end-1c")
+            if "Vol L:" not in cur and "Vol R:" not in cur:
+                return
+            l_v = max(0.0, min(100.0, _to_float(left_pct, 0.0)))
+            r_v = max(0.0, min(100.0, _to_float(right_pct, 0.0)))
+            self._last_detail_vol_l = f"{l_v:6.2f}"
+            self._last_detail_vol_r = f"{r_v:6.2f}"
+            l_line = f"  Vol L: {self._last_detail_vol_l}"
+            r_line = f"  Vol R: {self._last_detail_vol_r}"
+            new_lines = []
+            for ln in cur.splitlines():
+                s = ln.lstrip()
+                if s.startswith("Vol L:"):
+                    new_lines.append(l_line)
+                elif s.startswith("Vol R:"):
+                    new_lines.append(r_line)
+                else:
+                    new_lines.append(ln)
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            box.insert("1.0", "\n".join(new_lines))
+            box.configure(state="disabled")
+        except Exception:
+            pass
+
     def _meter_tick(self):
         """Periodic UI timer on main thread without blocking audio."""
         with self._lock:
             playing = self.is_playing
             left_lvl, right_lvl = self._latest_meter_levels
+            l_pct, r_pct = self._latest_lr_vol_pct
         if playing:
             self.vu_meter.set_levels(left_lvl, right_lvl)
+            self._sync_detail_box_lr_vol(l_pct, r_pct)
         self.after(50, self._meter_tick)
 
     def _build_menu(self):
@@ -3669,7 +3569,8 @@ class EStimPlayerApp(ctk.CTk):
         self.on_stop_click(reset_track=False)
         target_idx = preferred_track_idx if (0 <= preferred_track_idx < len(session.tracks)) else 0
         sess_scale = _to_float(getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE)
-        self.synth.set_meter_scale(sess_scale)
+        with self._lock:
+            self.synth.set_meter_scale(sess_scale)
         with self._lock:
             self.session = session
             self.current_track_idx = target_idx
@@ -4272,7 +4173,7 @@ class EStimPlayerApp(ctk.CTk):
         self.slider_vol = ctk.CTkSlider(master=ctrl_frame, from_=0.0, to=1.0, width=120, command=self.on_vol_change)
         self.slider_vol.set(self.master_vol)
         self.slider_vol.bind("<ButtonRelease-1>", self.on_vol_release)
-        self.slider_vol.grid(row=0, column=5, padx=(0, 8), pady=(8, 2))
+        self.slider_vol.grid(row=0, column=5, padx=(0, 14), pady=(8, 2))
 
         self.lbl_pan = ctk.CTkLabel(master=ctrl_frame, text=_format_pan_label(self.pan), width=72, anchor="e")
         self.lbl_pan.grid(row=1, column=4, padx=(4, 4), pady=(2, 8), sticky="e")
@@ -4288,10 +4189,11 @@ class EStimPlayerApp(ctk.CTk):
         self.slider_pan.set(self.pan)
         self.slider_pan.bind("<ButtonRelease-1>", self.on_pan_release)
         self.slider_pan.bind("<Double-Button-1>", self.on_pan_reset)
-        self.slider_pan.grid(row=1, column=5, padx=(0, 8), pady=(2, 8))
+        self.slider_pan.grid(row=1, column=5, padx=(0, 20), pady=(2, 8))
 
         self.vu_meter = StereoVuMeter(ctrl_frame, width=230, height=68, gain=2.0)
-        self.vu_meter.grid(row=0, column=6, rowspan=2, padx=(4, 10), pady=6)
+        self.vu_meter.grid(row=0, column=6, rowspan=2, padx=(18, 16), pady=6)
+
 
         main_frame = ctk.CTkFrame(master=self)
         main_frame.grid(row=2, column=0, padx=16, pady=8, sticky="nsew")
@@ -4457,7 +4359,8 @@ class EStimPlayerApp(ctk.CTk):
             getattr(session, "meter_scale", _get_meter_scale_for_path(abs_fp)), _get_meter_scale_for_path(abs_fp)
         )
         session.meter_scale = sess_scale
-        self.synth.set_meter_scale(sess_scale)
+        with self._lock:
+            self.synth.set_meter_scale(sess_scale)
 
         self.last_session = abs_fp
         self.last_dir = os.path.dirname(abs_fp)
@@ -4551,9 +4454,13 @@ class EStimPlayerApp(ctk.CTk):
                     lines.append(f"  PAM:       MF={st.pam_mf} Hz, MD={st.pam_md}")
                 lines.append("")
 
+        lines.append("  Vol L:   0.00")
+        lines.append("  Vol R:   0.00")
+
         self.detail_box.configure(state="normal")
         self.detail_box.delete("1.0", "end")
         self.detail_box.insert("1.0", "\n".join(lines))
+        self._apply_detail_box_vol_lines()
         self.detail_box.configure(state="disabled")
 
     def on_vol_change(self, val: float):
@@ -4613,6 +4520,10 @@ class EStimPlayerApp(ctk.CTk):
         self._refresh_session_progress_from_state()
         self.on_start_click()
 
+        # set detail_box Vol L/R to 0.00 on playback start
+        if hasattr(self, '_sync_detail_box_lr_vol'):
+            self._sync_detail_box_lr_vol(0.0, 0.0)
+
     def on_start_click(self):
         if not self.session or not self.session.tracks:
             return
@@ -4634,6 +4545,10 @@ class EStimPlayerApp(ctk.CTk):
         if need_thread:
             self._play_thread = threading.Thread(target=self._playback_loop, daemon=True)
             self._play_thread.start()
+
+        # set detail_box Vol L/R to 0.00 on playback start
+        if hasattr(self, '_sync_detail_box_lr_vol'):
+            self._sync_detail_box_lr_vol(0.0, 0.0)
 
     def on_pause_click(self):
         with self._lock:
@@ -4670,6 +4585,10 @@ class EStimPlayerApp(ctk.CTk):
         if reset_track:
             self._persist_current_settings()
         self.lbl_status.configure(text=self._t("status_stopped"))
+
+        # set detail_box Vol L/R to 0.00 on stop
+        if hasattr(self, '_sync_detail_box_lr_vol'):
+            self._sync_detail_box_lr_vol(0.0, 0.0)
 
     def _playback_loop(self):
         sr = int(max(8000, _to_int(self.sample_rate, DEFAULT_SAMPLE_RATE)))
@@ -4711,7 +4630,8 @@ class EStimPlayerApp(ctk.CTk):
                 for _ in range(3):
                     stream.write(silent_blk)
 
-                self.synth.reset_for_track(2)
+                with self._lock:
+                    self.synth.reset_for_track(2)
 
                 while not self._stop_event.is_set():
                     with self._lock:
@@ -4772,11 +4692,13 @@ class EStimPlayerApp(ctk.CTk):
                     sess_meter_scale = _to_float(
                         getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE
                     )
-                    self.synth.set_meter_scale(sess_meter_scale)
+                    with self._lock:
+                        self.synth.set_meter_scale(sess_meter_scale)
+                        lang_now = self.language
 
                     track = session.tracks[t_idx]
-                    track_dur = float(max(0.05, _to_float(track.duration, 0.05)))
-                    track.duration = track_dur
+                    effective_dur = float(max(0.05, _to_float(track.duration, 0.05)))
+                    track_dur = effective_dur
                     track_changed = t_idx != last_ui_track
                     if track_changed:
                         _close_clip()
@@ -4785,13 +4707,15 @@ class EStimPlayerApp(ctk.CTk):
                             pending_fade_in = True
                         if track.audio_path:
                             active_clip = AudioFileClip(track.audio_path, target_sample_rate=sr, lang=lang_now)
-                            track_dur = float(max(0.05, _to_float(active_clip.duration, 0.05)))
-                            track.duration = track_dur
+                            effective_dur = float(max(0.05, _to_float(active_clip.duration, 0.05)))
+                            track_dur = effective_dur
                             active_clip.seek_to(cur_elapsed)
                         elif gapless_now:
-                            self.synth.continue_for_track(max(2, len(track.subtracks)), carry_sec=cur_elapsed)
+                            with self._lock:
+                                self.synth.continue_for_track(max(2, len(track.subtracks)), carry_sec=cur_elapsed)
                         else:
-                            self.synth.seek_to(cur_elapsed, track)
+                            with self._lock:
+                                self.synth.seek_to(cur_elapsed, track)
                         with self._lock:
                             self._seek_requested = False
                             self._gapless_transition = False
@@ -4800,7 +4724,8 @@ class EStimPlayerApp(ctk.CTk):
                         if active_clip is not None:
                             active_clip.seek_to(cur_elapsed)
                         else:
-                            self.synth.seek_to(cur_elapsed, track)
+                            with self._lock:
+                                self.synth.seek_to(cur_elapsed, track)
                         with self._lock:
                             self._seek_requested = False
                             self._gapless_transition = False
@@ -4853,7 +4778,9 @@ class EStimPlayerApp(ctk.CTk):
                         rem_sec = max(0.0, track_dur - cur_elapsed)
                         rem_frames = max(1, int(np.ceil(rem_sec * sr)))
                         render_frames = min(bs, rem_frames)
-                        scaled_audio, raw_audio = self.synth.render_block(track, render_frames, vol)
+                        with self._lock:
+                            scaled_audio, raw_audio = self.synth.render_block(track, render_frames, vol)
+                            meter_scale = self.synth.meter_scale
                         stereo_scaled = _apply_pan_stereo(_to_float32_stereo(scaled_audio, render_frames), pan)
                         stereo_raw = _apply_pan_stereo(_to_float32_stereo(raw_audio, render_frames), pan)
                         if pending_fade_in:
@@ -4861,10 +4788,12 @@ class EStimPlayerApp(ctk.CTk):
                             stereo_raw = _apply_fade_in(stereo_raw)
                             pending_fade_in = False
                         stream.write(stereo_scaled)
-
-                        meter_scale = self.synth.meter_scale
                         left_lvl = float(np.max(np.abs(stereo_raw[:, 0]))) * meter_scale
                         right_lvl = float(np.max(np.abs(stereo_raw[:, 1]))) * meter_scale
+                        st_l = track.subtracks[0] if len(track.subtracks) > 0 else None
+                        st_r = track.subtracks[1] if len(track.subtracks) > 1 else None
+                        l_vol_pct = _compute_channel_vol_pct(st_l, cur_elapsed)
+                        r_vol_pct = _compute_channel_vol_pct(st_r, cur_elapsed)
 
                         track_finished = False
                         next_elapsed = cur_elapsed + (render_frames / sr)
@@ -4873,6 +4802,7 @@ class EStimPlayerApp(ctk.CTk):
                             if self._seek_requested:
                                 continue
                             self._latest_meter_levels = (left_lvl, right_lvl)
+                            self._latest_lr_vol_pct = (l_vol_pct, r_vol_pct)
                             if next_elapsed >= track_dur:
                                 track_finished = True
                                 if loop_mode == "track":
@@ -4888,7 +4818,8 @@ class EStimPlayerApp(ctk.CTk):
                                 elapsed = next_elapsed
 
                         if track_finished and loop_mode == "track":
-                            self.synth.continue_for_track(max(2, len(track.subtracks)), carry_sec=0.0)
+                            with self._lock:
+                                self.synth.continue_for_track(max(2, len(track.subtracks)), carry_sec=0.0)
                             elapsed = 0.0
 
                     if track_changed:
