@@ -54,6 +54,7 @@ WAVE_LABELS: dict[str, dict[str, str]] = {
 DEFAULT_SAMPLE_RATE = 44100
 BLOCKSIZE = 2048
 FLAC_METER_SCALE = 0.67
+FLAC_VOL_METER_FACTOR = 0.996
 WAV_METER_SCALE = 0.67
 OGG_METER_SCALE = 0.67
 ALASS2_METER_SCALE = 1.99
@@ -3421,6 +3422,12 @@ class EStimPlayerApp(ctk.CTk):
                 return
             l_v = max(0.0, min(100.0, _to_float(left_pct, 0.0)))
             r_v = max(0.0, min(100.0, _to_float(right_pct, 0.0)))
+            # match FLAC Vol L/R to VU-meter using configurable FLAC_VOL_METER_FACTOR
+            if (l_v > 0.0 or r_v > 0.0) and getattr(self, '_is_flac_active', lambda: False)():
+                meter_gain = float(getattr(getattr(self, 'vu_meter', None), 'gain', 2.0))
+                vol_factor = float(globals().get('FLAC_VOL_METER_FACTOR', 1.0))
+                l_v = max(0.0, min(100.0, l_v * meter_gain * vol_factor))
+                r_v = max(0.0, min(100.0, r_v * meter_gain * vol_factor))
             self._last_detail_vol_l = f"{l_v:6.2f}"
             self._last_detail_vol_r = f"{r_v:6.2f}"
             l_line = f"  Vol L: {self._last_detail_vol_l}"
@@ -3440,6 +3447,31 @@ class EStimPlayerApp(ctk.CTk):
             box.configure(state="disabled")
         except Exception:
             pass
+
+    def _is_flac_active(self) -> bool:
+        try:
+            session = getattr(self, 'session', None)
+            tracks = getattr(session, 'tracks', None) if session is not None else None
+            t_idx = _to_int(getattr(self, 'current_track_idx', 0), 0)
+            if isinstance(tracks, (list, tuple)) and 0 <= t_idx < len(tracks):
+                ap = getattr(tracks[t_idx], 'audio_path', None)
+                if isinstance(ap, str) and ap.lower().endswith('.flac'):
+                    return True
+            streamer = getattr(self, '_streamer', None) or getattr(self, 'streamer', None)
+            if streamer is not None and getattr(streamer, 'is_flac', False):
+                return True
+            for attr in ('current_track_path', 'current_file', 'audio_path', '_current_audio_path', 'selected_file'):
+                val = getattr(self, attr, None)
+                if isinstance(val, str) and val.lower().endswith('.flac'):
+                    return True
+            track = getattr(self, 'current_track', None)
+            for t_attr in ('filepath', 'file_path', 'path', 'audio_path', 'source'):
+                t_val = getattr(track, t_attr, None) if track is not None else None
+                if isinstance(t_val, str) and t_val.lower().endswith('.flac'):
+                    return True
+        except Exception:
+            pass
+        return False
 
     def _meter_tick(self):
         """Periodic UI timer on main thread without blocking audio."""
@@ -4454,6 +4486,9 @@ class EStimPlayerApp(ctk.CTk):
                     lines.append(f"  PAM:       MF={st.pam_mf} Hz, MD={st.pam_md}")
                 lines.append("")
 
+        audio_ext = os.path.splitext(tr.audio_path or "")[1].lower()
+        if audio_ext in (".flac", ".wav", ".ogg"):
+            lines.append("")
         lines.append("  Vol L:   0.00")
         lines.append("  Vol R:   0.00")
 
@@ -4754,6 +4789,11 @@ class EStimPlayerApp(ctk.CTk):
                             if self._seek_requested:
                                 continue
                             self._latest_meter_levels = (left_lvl, right_lvl)
+                            # sync Vol L/R with VU-meter for active FLAC clip
+                            if getattr(active_clip, 'is_flac', False):
+                                l_flac_pct = max(0.0, min(100.0, left_lvl * 100.0))
+                                r_flac_pct = max(0.0, min(100.0, right_lvl * 100.0))
+                                self._latest_lr_vol_pct = (l_flac_pct, r_flac_pct)
                             if finished_now or next_elapsed >= track_dur:
                                 track_finished = True
                                 if loop_mode == "track":
