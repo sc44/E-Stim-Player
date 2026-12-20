@@ -26,7 +26,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "1.9"
+APP_VERSION = "2.0"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -54,7 +54,7 @@ WAVE_LABELS: dict[str, dict[str, str]] = {
 DEFAULT_SAMPLE_RATE = 44100
 BLOCKSIZE = 2048
 FLAC_METER_SCALE = 0.67
-FLAC_VOL_METER_FACTOR = 0.996
+FLAC_VOL_METER_FACTOR = -1
 WAV_METER_SCALE = 0.67
 OGG_METER_SCALE = 0.67
 ALASS2_METER_SCALE = 1.99
@@ -155,6 +155,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_track_start": "Track Start:",
         "settings_track_start_double": "Double Click",
         "settings_track_start_single": "Single Click",
+        "settings_gate_allass2_smrtstim4": "Gate TOn=0.1 / TOff=0 (.allass2, smrtstim4):",
         "settings_file_info": "File: {path}",
         "settings_btn_current_size": "Current Size",
         "settings_btn_save": "Save",
@@ -286,6 +287,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_track_start": "Track-Start:",
         "settings_track_start_double": "Doppelklick",
         "settings_track_start_single": "Einfachklick",
+        "settings_gate_allass2_smrtstim4": "Gate TOn=0,1 / TOff=0 (.allass2, smrtstim4):",
         "settings_file_info": "Datei: {path}",
         "settings_btn_current_size": "Aktuelle Größe",
         "settings_btn_save": "Speichern",
@@ -610,6 +612,7 @@ def load_settings(
         "creator_width": c_w_def,
         "creator_height": c_h_def,
         "start_on_double_click": double_click_def,
+        "gate_allass2_smrtstim4": False,
     }
     path = get_settings_path()
     if not os.path.exists(path):
@@ -645,6 +648,7 @@ def load_settings(
         if raw_exp_pct is not None and not isinstance(raw_exp_pct, bool):
             export_vol_pct = max(0, min(200, _to_int(raw_exp_pct, 70)))
         start_on_double_click = parse_bool(data.get("start_on_double_click"), double_click_def)
+        gate_allass2_smrtstim4 = parse_bool(data.get("gate_allass2_smrtstim4"), False)
         return {
             "window_width": w,
             "window_height": h,
@@ -659,6 +663,7 @@ def load_settings(
             "creator_width": c_w,
             "creator_height": c_h,
             "start_on_double_click": start_on_double_click,
+            "gate_allass2_smrtstim4": gate_allass2_smrtstim4,
         }
     except Exception:
         return fallback
@@ -678,6 +683,7 @@ def save_settings(
     creator_width: int = 860,
     creator_height: int = 620,
     start_on_double_click: bool = True,
+    gate_allass2_smrtstim4: bool = False,
 ) -> str:
     path = get_settings_path()
     valid_mode = _normalize_loop_key(loop_mode, "off")
@@ -706,6 +712,7 @@ def save_settings(
         "creator_width": safe_cw,
         "creator_height": safe_ch,
         "start_on_double_click": bool(start_on_double_click),
+        "gate_allass2_smrtstim4": bool(gate_allass2_smrtstim4),
     }
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)
@@ -741,6 +748,17 @@ class TrackConfig:
     audio_path: Optional[str] = None
 
 
+def _resolve_allass2_smrtstim4_gate(gate_enabled: bool, t_on, t_off, *hints) -> tuple:
+    if gate_enabled and (t_on is None or t_off is None):
+        blob = ' '.join(str(h or '') for h in hints).lower()
+        if 'alass2' in blob or 'allass2' in blob or 'smrtstim4' in blob:
+            return (
+                0.1 if t_on is None else t_on,
+                0.0 if t_off is None else t_off,
+            )
+    return t_on, t_off
+
+
 @dataclass
 class SessionConfig:
     name: str
@@ -751,6 +769,8 @@ class SessionConfig:
     creation: str = ""
     modification: str = ""
     meter_scale: float = DEFAULT_AUDIO_METER_SCALE
+    source_path: Optional[str] = None
+    format_name: Optional[str] = None
 
 
 def _fmt_num(val: float) -> str:
@@ -802,10 +822,14 @@ def format_sexp_session(session: SessionConfig) -> str:
                 lines.append(f"  :volc {_fmt_num(_to_float(st.vol_c, 0.0))}")
             if _to_float(st.vol_ramp_sec, 0.0) > 0.0:
                 lines.append(f"  :vol_ramp {_fmt_num(_to_float(st.vol_ramp_sec, 0.0))}")
-            if st.t_on is not None and _to_float(st.t_on, 0.0) > 0.0:
-                lines.append(f"  :t_on {_fmt_num(_to_float(st.t_on, 0.0))}")
-            if st.t_off is not None and _to_float(st.t_off, 0.0) > 0.0:
-                lines.append(f"  :t_off {_fmt_num(_to_float(st.t_off, 0.0))}")
+            ton_val = _to_float(st.t_on, 0.0) if st.t_on is not None else 0.0
+            toff_val = _to_float(st.t_off, 0.0) if st.t_off is not None else 0.0
+            if st.t_on is not None and ton_val > 0.0:
+                lines.append(f"  :t_on {_fmt_num(ton_val)}")
+                if st.t_off is not None:
+                    lines.append(f"  :t_off {_fmt_num(toff_val)}")
+            elif st.t_off is not None and toff_val > 0.0:
+                lines.append(f"  :t_off {_fmt_num(toff_val)}")
             if abs(_to_float(st.t_att, 0.0)) > 1e-9:
                 lines.append(f"  :t_att {_fmt_num(_to_float(st.t_att, 0.0))}")
             if st.bfm_act:
@@ -961,14 +985,18 @@ def load_session_xml(filepath: str) -> SessionConfig:
             if 0.0 < abs(st.vol_c) < 0.05:
                 st.vol_c = round(st.vol_c * 100.0, 6)
 
-    return SessionConfig(
+    _sess = SessionConfig(
         name=session_name,
         channels=max(1, channels),
         tracks=tracks,
         is_playlist=False,
         meter_scale=meter_scale,
+        source_path=filepath,
+        format_name="alass2" if ext_lower == ".alass2" else ext_lower.lstrip("."),
     )
-
+    _sess.source_path = filepath
+    _sess.format_name = "allass2"
+    return _sess
 
 _SEXP_TOKEN_RE = re.compile(r'\s*(;[^\n]*|[\(\)]|:[A-Za-z0-9_]+|"(?:\\.|[^"\\])*"|[^\s\(\)]+)\s*')
 
@@ -1012,7 +1040,11 @@ def _parse_sexp_forms(tokens: List[str]) -> List[Any]:
             return None
         idx += 1
         if tok.startswith('"') and tok.endswith('"') and len(tok) >= 2:
-            return tok[1:-1]
+            inner = tok[1:-1]
+            try:
+                return bytes(inner, "utf-8").decode("unicode_escape")
+            except Exception:
+                return inner.replace('\\"', '"').replace("\\\\", "\\")
         if tok.startswith(":"):
             return tok.lower()
         return tok
@@ -1358,9 +1390,21 @@ def load_json_session_or_track(filepath: str) -> SessionConfig:
 
 
 def load_session_or_playlist(filepath: str) -> SessionConfig:
+    def _tag_loaded_session(sess_obj, fmt_hint: str):
+        if sess_obj is not None:
+            try:
+                if not getattr(sess_obj, 'source_path', None):
+                    sess_obj.source_path = filepath
+                ext = Path(filepath).suffix.lstrip('.').lower()
+                if fmt_hint == "smrtstim4" or not getattr(sess_obj, 'format_name', None):
+                    sess_obj.format_name = fmt_hint or ext
+            except Exception:
+                pass
+        return sess_obj
+
     ext = os.path.splitext(filepath)[1].lower()
     if ext == ".json":
-        return load_json_session_or_track(filepath)
+        return _tag_loaded_session(load_json_session_or_track(filepath), "")
     if ext == ".smrtstm2":
         if _load_smartstim2_file_module is None:
             raise RuntimeError("Modul 'smrtstm2_loader.py' wurde nicht gefunden.")
@@ -1380,13 +1424,13 @@ def load_session_or_playlist(filepath: str) -> SessionConfig:
             for st in tr.subtracks:
                 if 0.0 < abs(st.vol_c) < 0.05:
                     st.vol_c = round(st.vol_c * 100.0, 6)
-        return _smrt2_sess
+        return _tag_loaded_session(_smrt2_sess, "smrtstim4")
     if ext in AUDIO_FILE_EXTENSIONS:
-        return load_single_audio_file(filepath)
+        return _tag_loaded_session(load_single_audio_file(filepath), "")
     if ext in (".m3u", ".m3u8"):
-        return load_m3u_playlist(filepath)
+        return _tag_loaded_session(load_m3u_playlist(filepath), "")
     if ext in (".alass2", ".seq", ".sexp", ".lisp", ".lsp"):
-        return load_sexp_session(filepath)
+        return _tag_loaded_session(load_sexp_session(filepath), "")
     try:
         with open(filepath, "r", encoding="utf-8-sig", errors="replace") as f:
             head = f.read(256).lstrip()
@@ -1394,10 +1438,10 @@ def load_session_or_playlist(filepath: str) -> SessionConfig:
             sess = load_sexp_session(filepath)
             if ext != ".alass2":
                 sess.meter_scale = ALASS2_METER_SCALE
-            return sess
+            return _tag_loaded_session(sess, "")
     except Exception:
         pass
-    return load_session_xml(filepath)
+    return _tag_loaded_session(load_session_xml(filepath), "")
 
 
 def load_m3u_playlist(filepath: str) -> SessionConfig:
@@ -1662,9 +1706,23 @@ class SmartStimSynthesizer:
                 vol_arr = np.full(safe_frames, vol_start_pct / 100.0, dtype=np.float64)
 
             gate = np.ones(safe_frames, dtype=np.float64)
-            t_on_val = _to_float(st.t_on, 0.0) if st.t_on is not None else 0.0
+            _gate_flag = bool(getattr(self, 'gate_allass2_smrtstim4', False)) if 'self' in locals() else bool(globals().get('_ACTIVE_GATE_ALLASS2_SMRTSTIM4', False))
+            _raw_ton, _raw_toff = _resolve_allass2_smrtstim4_gate(
+                _gate_flag,
+                st.t_on,
+                st.t_off,
+                locals().get('source_path'),
+                locals().get('format_name'),
+                getattr(locals().get('session'), 'source_path', ''),
+                getattr(locals().get('session'), 'format_name', ''),
+                getattr(getattr(self, 'session', None), 'source_path', '') if 'self' in locals() else '',
+                getattr(getattr(self, 'session', None), 'format_name', '') if 'self' in locals() else '',
+                getattr(locals().get('track'), 'audio_path', ''),
+                getattr(locals().get('track'), 'name', ''),
+            )
+            t_on_val = _to_float(_raw_ton, 0.0) if _raw_ton is not None else 0.0
             if t_on_val > 0.0:
-                t_off_val = _to_float(st.t_off, 0.0) if st.t_off is not None else 0.0
+                t_off_val = _to_float(_raw_toff, 0.0) if _raw_toff is not None else 0.0
                 period = t_on_val + t_off_val
                 if period > 0.0:
                     cycle_pos = np.mod(t_arr, period)
@@ -1725,6 +1783,7 @@ def render_tracks_stereo(
     pan: float = 0.0,
     lang: str = "en",
     export_gain: float = 1.0,
+    session: Optional[SessionConfig] = None,
 ) -> np.ndarray:
     """Renders a list of tracks in stereo (float32, N x 2) with optional export gain."""
     safe_sr = max(8000, _to_int(sample_rate, DEFAULT_SAMPLE_RATE))
@@ -1739,10 +1798,31 @@ def render_tracks_stereo(
             clip = AudioFileClip(track.audio_path, target_sample_rate=safe_sr, lang=lang)
             try:
                 rendered = 0
+                gate_enabled = bool(globals().get("_ACTIVE_GATE_ALLASS2_SMRTSTIM4", False))
+                first_sub = track.subtracks[0] if getattr(track, "subtracks", None) else None
+                raw_ton = getattr(first_sub, "t_on", getattr(track, "t_on", None))
+                raw_toff = getattr(first_sub, "t_off", getattr(track, "t_off", None))
+                eff_ton, eff_toff = _resolve_allass2_smrtstim4_gate(
+                    gate_enabled,
+                    raw_ton,
+                    raw_toff,
+                    getattr(session, "source_path", ""),
+                    getattr(session, "format_name", ""),
+                    getattr(session, "name", ""),
+                    track.audio_path,
+                    getattr(track, "name", ""),
+                )
+                ton_val = _to_float(eff_ton, 0.0) if eff_ton is not None else 0.0
+                toff_val = _to_float(eff_toff, 0.0) if eff_toff is not None else 0.0
+                period = ton_val + toff_val
                 while rendered < clip.total_frames:
                     n = min(BLOCKSIZE, clip.total_frames - rendered)
                     scaled_audio, _ = clip.read_block(n, safe_vol)
                     stereo_blk = _apply_pan_stereo(_to_float32_stereo(scaled_audio, n), safe_pan)
+                    if ton_val > 0.0 and period > 0.0:
+                        t_arr = (rendered + np.arange(n, dtype=np.float64)) / safe_sr
+                        gate_mask = (np.mod(t_arr, period) <= ton_val).astype(np.float32)[:, None]
+                        stereo_blk = stereo_blk * gate_mask
                     chunks.append(_apply_export_gain(stereo_blk, safe_gain))
                     rendered += n
             finally:
@@ -2144,15 +2224,37 @@ class _ChannelEditorCard(ctk.CTkFrame):
     def set_lfo_wave_key(self, wave_key: str):
         self.option_lfo_wave.set(_wave_key_to_display(wave_key, self.lang))
 
-    def load_subtrack(self, st: SubtrackConfig):
+    def load_subtrack(self, st: SubtrackConfig, gate_enabled: bool = False, gate_hints=()):
         self._set_entry(self.entry_bf, _fmt_num(_to_float(st.bf, 280.0)) if st.bf is not None else "")
         raw_vol = _to_float(st.vol, 0.8)
         vol_disp = raw_vol * 100.0 if 0.0 < raw_vol <= 1.0 else raw_vol
         self._set_entry(self.entry_vol, _fmt_num(vol_disp))
         self._set_entry(self.entry_volc, _fmt_num(_to_float(st.vol_c, 0.0)))
         self._set_entry(self.entry_vol_ramp, _fmt_num(max(0.0, _to_float(st.vol_ramp_sec, 0.0))))
-        self._set_entry(self.entry_ton, _fmt_num(_to_float(st.t_on, 0.0)) if st.t_on else "")
-        self._set_entry(self.entry_toff, _fmt_num(_to_float(st.t_off, 0.0)) if st.t_off else "")
+        eff_ton, eff_toff = st.t_on, st.t_off
+        if gate_enabled or eff_ton is None or eff_toff is None:
+            _hints = tuple(gate_hints) if gate_hints else ()
+            if not _hints:
+                _parent = getattr(self, "master", None)
+                while _parent is not None:
+                    _sess = getattr(_parent, "session", None)
+                    if _sess is not None:
+                        _hints = (
+                            getattr(_sess, "source_path", ""),
+                            getattr(_sess, "format_name", ""),
+                            getattr(_sess, "name", ""),
+                        )
+                        break
+                    _parent = getattr(_parent, "master", None)
+            _flag = bool(gate_enabled or globals().get("_ACTIVE_GATE_ALLASS2_SMRTSTIM4", False))
+            eff_ton, eff_toff = _resolve_allass2_smrtstim4_gate(
+                _flag,
+                st.t_on,
+                st.t_off,
+                *_hints,
+            )
+        self._set_entry(self.entry_ton, _fmt_num(_to_float(eff_ton, 0.0)) if eff_ton is not None else "")
+        self._set_entry(self.entry_toff, _fmt_num(_to_float(eff_toff, 0.0)) if eff_toff is not None else "")
         wave_k = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
         self.set_wave_key(wave_k)
         self.set_lfo_wave_key(_normalize_wave_type(getattr(st, "lfo_wave_type", wave_k), wave_k))
@@ -2209,6 +2311,11 @@ class SessionCreatorDialog(ctk.CTkToplevel):
     ):
         super().__init__(master=master)
         self.player_app = master
+        self.session = base_session if base_session is not None else getattr(master, "session", None)
+        self.gate_allass2_smrtstim4 = bool(
+            getattr(master, "gate_allass2_smrtstim4", False)
+            or globals().get("_ACTIVE_GATE_ALLASS2_SMRTSTIM4", False)
+        )
         self.lang = master.language if master.language in VALID_LANGUAGES else "en"
         init_w = max(740, _to_int(getattr(master, "creator_width", 860), 860))
         init_h = max(520, _to_int(getattr(master, "creator_height", 620), 620))
@@ -2510,8 +2617,21 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                 SubtrackConfig(index=1, bf=280.0, vol=0.8, wave_type="sine", lfo_wave_type="sine"),
             ]
         )
-        self.card_ch0.load_subtrack(subs[0])
-        self.card_ch1.load_subtrack(subs[1])
+        _editor_sess = getattr(self, "session", None) or getattr(getattr(self, "master", None), "session", None)
+        _gate_flag = bool(
+            getattr(self, "gate_allass2_smrtstim4", False)
+            or getattr(getattr(self, "master", None), "gate_allass2_smrtstim4", False)
+            or globals().get("_ACTIVE_GATE_ALLASS2_SMRTSTIM4", False)
+        )
+        _gate_hints = (
+            getattr(_editor_sess, "source_path", ""),
+            getattr(_editor_sess, "format_name", ""),
+            getattr(_editor_sess, "name", ""),
+            getattr(tr, "audio_path", ""),
+            getattr(tr, "name", ""),
+        )
+        self.card_ch0.load_subtrack(subs[0], gate_enabled=_gate_flag, gate_hints=_gate_hints)
+        self.card_ch1.load_subtrack(subs[1], gate_enabled=_gate_flag, gate_hints=_gate_hints)
         self._highlight_selected()
 
     def _highlight_selected(self):
@@ -2635,6 +2755,28 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         sess = self._collect_form_session()
         if sess is None:
             return
+        _editor_sess = getattr(self, "session", None) or getattr(getattr(self, "master", None), "session", None)
+        _gate_flag = bool(
+            getattr(self, "gate_allass2_smrtstim4", False)
+            or getattr(getattr(self, "master", None), "gate_allass2_smrtstim4", False)
+            or globals().get("_ACTIVE_GATE_ALLASS2_SMRTSTIM4", False)
+        )
+        if _gate_flag:
+            for tr in sess.tracks:
+                _gate_hints = (
+                    getattr(_editor_sess, "source_path", ""),
+                    getattr(_editor_sess, "format_name", ""),
+                    getattr(_editor_sess, "name", ""),
+                    getattr(tr, "audio_path", ""),
+                    getattr(tr, "name", ""),
+                )
+                _gate_ton, _gate_toff = _resolve_allass2_smrtstim4_gate(True, None, None, *_gate_hints)
+                if _gate_ton is not None or _gate_toff is not None:
+                    for st in tr.subtracks:
+                        if st.t_on is None or _to_float(st.t_on, 0.0) <= 0.0:
+                            st.t_on = _gate_ton if _gate_ton is not None else 0.1
+                        if st.t_off is None and _gate_toff is not None:
+                            st.t_off = _gate_toff
         sexp_str = format_sexp_session(sess)
         self.raw_textbox.delete("1.0", "end")
         self.raw_textbox.insert("1.0", sexp_str)
@@ -3147,16 +3289,25 @@ class SettingsDialog(ctk.CTkToplevel):
         self.option_track_start.set(self._label_double if bool(start_on_double_click) else self._label_single)
         self.option_track_start.grid(row=6, column=1, padx=(8, 16), pady=6, sticky="ew")
 
+        ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_gate_allass2_smrtstim4")).grid(
+            row=7, column=0, padx=(16, 8), pady=6, sticky="w"
+        )
+        self.switch_gate_allass2_smrtstim4 = ctk.CTkSwitch(master=self, text="")
+        self.switch_gate_allass2_smrtstim4.grid(row=7, column=1, padx=(8, 16), pady=6, sticky="w")
+        if bool(getattr(self.player_app, "gate_allass2_smrtstim4", False)):
+            self.switch_gate_allass2_smrtstim4.select()
+        else:
+            self.switch_gate_allass2_smrtstim4.deselect()
         self.lbl_info = ctk.CTkLabel(
             master=self,
             text=tr_text(self.lang, "settings_file_info", path=get_settings_path()),
             font=ctk.CTkFont(size=11),
             text_color="gray70",
         )
-        self.lbl_info.grid(row=7, column=0, columnspan=2, padx=16, pady=(6, 4), sticky="w")
+        self.lbl_info.grid(row=8, column=0, columnspan=2, padx=16, pady=(6, 4), sticky="w")
 
         btn_frame = ctk.CTkFrame(master=self, fg_color="transparent")
-        btn_frame.grid(row=8, column=0, columnspan=2, padx=16, pady=(10, 14), sticky="ew")
+        btn_frame.grid(row=9, column=0, columnspan=2, padx=16, pady=(10, 14), sticky="ew")
         btn_frame.grid_columnconfigure((0, 1), weight=1)
 
         ctk.CTkButton(
@@ -3207,6 +3358,7 @@ class SettingsDialog(ctk.CTkToplevel):
         selected_lang = LABEL_TO_LANGUAGE.get(selected_label, self.lang)
         start_double_click = self.option_track_start.get().strip() == self._label_double
         last_dir = self.entry_last_dir.get().strip() or self.player_app.last_dir
+        gate_flag = bool(self.switch_gate_allass2_smrtstim4.get()) if hasattr(self, "switch_gate_allass2_smrtstim4") else False
         self.player_app.apply_and_save_settings(
             w,
             h,
@@ -3215,6 +3367,7 @@ class SettingsDialog(ctk.CTkToplevel):
             language=selected_lang,
             export_vol_pct=parsed_exp_vol,
             start_on_double_click=start_double_click,
+            gate_allass2_smrtstim4=gate_flag,
         )
         self.destroy()
 
@@ -3238,6 +3391,8 @@ class EStimPlayerApp(ctk.CTk):
         self.last_track_idx: int = 0
         self.export_vol_pct: Optional[int] = loaded.get("export_vol_pct")
         self.start_on_double_click: bool = parse_bool(loaded.get("start_on_double_click"), True)
+        self.gate_allass2_smrtstim4: bool = parse_bool(loaded.get("gate_allass2_smrtstim4"), False)
+        globals()["_ACTIVE_GATE_ALLASS2_SMRTSTIM4"] = bool(self.gate_allass2_smrtstim4)
 
         self.title(self._t("app_title"))
         self.geometry(f"{win_w}x{win_h}")
@@ -3715,6 +3870,7 @@ class EStimPlayerApp(ctk.CTk):
             creator_width=c_w,
             creator_height=c_h,
             start_on_double_click=start_dc,
+            gate_allass2_smrtstim4=bool(getattr(self, "gate_allass2_smrtstim4", False)),
         )
 
     def on_close(self):
@@ -3749,6 +3905,7 @@ class EStimPlayerApp(ctk.CTk):
         language: Optional[str] = None,
         export_vol_pct: Optional[int] = None,
         start_on_double_click: Optional[bool] = None,
+        gate_allass2_smrtstim4: Optional[bool] = None,
     ) -> str:
         self.last_dir = last_dir
         new_lang = language if (language in VALID_LANGUAGES) else self.language
@@ -3764,6 +3921,9 @@ class EStimPlayerApp(ctk.CTk):
             )
             if start_on_double_click is not None:
                 self.start_on_double_click = bool(start_on_double_click)
+            if gate_allass2_smrtstim4 is not None:
+                self.gate_allass2_smrtstim4 = bool(gate_allass2_smrtstim4)
+                globals()["_ACTIVE_GATE_ALLASS2_SMRTSTIM4"] = bool(self.gate_allass2_smrtstim4)
             exp_pct = self.export_vol_pct
             c_w = max(740, _to_int(self.creator_width, 860))
             c_h = max(520, _to_int(self.creator_height, 620))
@@ -4044,7 +4204,13 @@ class EStimPlayerApp(ctk.CTk):
                     out_name = f"{idx - 1:02d}_{sanitize_filename(track.name)}.flac"
                     out_path = os.path.join(session_dir, out_name)
                     audio = render_tracks_stereo(
-                        [track], self.sample_rate, master_vol, pan=pan, lang=lang_snap, export_gain=export_gain
+                        [track],
+                        self.sample_rate,
+                        master_vol,
+                        pan=pan,
+                        lang=lang_snap,
+                        export_gain=export_gain,
+                        session=getattr(self, "session", None),
                     )
                     write_flac_file(out_path, audio, self.sample_rate, lang=lang_snap)
                     done_dur_sec += max(0.05, _to_float(track.duration, 0.05))
@@ -4095,7 +4261,13 @@ class EStimPlayerApp(ctk.CTk):
         def _worker():
             try:
                 audio = render_tracks_stereo(
-                    tracks, self.sample_rate, master_vol, pan=pan, lang=lang_snap, export_gain=export_gain
+                    tracks,
+                    self.sample_rate,
+                    master_vol,
+                    pan=pan,
+                    lang=lang_snap,
+                    export_gain=export_gain,
+                    session=getattr(self, "session", None),
                 )
                 write_flac_file(target_path, audio, self.sample_rate, lang=lang_snap)
             except Exception as exc:
@@ -4467,6 +4639,18 @@ class EStimPlayerApp(ctk.CTk):
             exists_str = self._t("yes") if os.path.isfile(tr.audio_path) else self._t("no")
             lines.append(self._t("detail_source", path=tr.audio_path))
             lines.append(self._t("detail_exists", ans=exists_str))
+            eff_ton, eff_toff = _resolve_allass2_smrtstim4_gate(
+                bool(getattr(self, "gate_allass2_smrtstim4", False)),
+                getattr(tr, "t_on", None),
+                getattr(tr, "t_off", None),
+                tr.audio_path,
+                getattr(self.session, "source_path", ""),
+                getattr(self.session, "format_name", ""),
+                getattr(self.session, "name", ""),
+                tr.name,
+            )
+            if eff_ton is not None or eff_toff is not None:
+                lines.append(f"  Gate:      TOn={eff_ton}s, TOff={eff_toff}s")
         else:
             for st in tr.subtracks:
                 wave_k = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
@@ -4478,8 +4662,19 @@ class EStimPlayerApp(ctk.CTk):
                 lines.append(f"  Vol / C:   {st.vol} / {st.vol_c}")
                 if _to_float(st.vol_ramp_sec, 0.0) > 0.0:
                     lines.append(f"  Ramp->100: {_fmt_num(_to_float(st.vol_ramp_sec, 0.0))}s")
-                if st.t_on is not None or st.t_off is not None:
-                    lines.append(f"  Gate:      TOn={st.t_on}s, TOff={st.t_off}s")
+                eff_ton, eff_toff = st.t_on, st.t_off
+                eff_ton, eff_toff = _resolve_allass2_smrtstim4_gate(
+                    bool(getattr(self, "gate_allass2_smrtstim4", False)),
+                    eff_ton,
+                    eff_toff,
+                    tr.audio_path,
+                    getattr(self.session, "source_path", ""),
+                    getattr(self.session, "format_name", ""),
+                    getattr(self.session, "name", ""),
+                    tr.name,
+                )
+                if eff_ton is not None or eff_toff is not None:
+                    lines.append(f"  Gate:      TOn={eff_ton}s, TOff={eff_toff}s")
                 if st.bfm_act:
                     lines.append(f"  BFM:       MF={st.bfm_mf} Hz, MD={st.bfm_md}")
                 if st.pam_act:
