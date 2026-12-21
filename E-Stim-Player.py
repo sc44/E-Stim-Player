@@ -26,7 +26,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "2.0"
+APP_VERSION = "2.1"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -127,7 +127,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "filter_flac": "FLAC Audio",
         "filter_essound": "E-Stim Sound (.essound)",
         "filter_alass2": "E-Stim Sound (.alass2)",
-        "filter_smartstim": "SmartStim Session",
+        "filter_smartstim": "SmartStim4 Session",
         "filter_m3u": "M3U Playlist",
         "filter_all_files": "All Files",
         "dialog_save_track_title": "Save Track as FLAC",
@@ -260,7 +260,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "filter_flac": "FLAC Audio",
         "filter_essound": "E-Stim Sound (.essound)",
         "filter_alass2": "E-Stim Sound (.alass2)",
-        "filter_smartstim": "SmartStim Session",
+        "filter_smartstim": "SmartStim4 Session",
         "filter_m3u": "M3U Playlist",
         "filter_all_files": "Alle Dateien",
         "dialog_save_track_title": "Track als FLAC speichern",
