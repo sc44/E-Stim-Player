@@ -80,7 +80,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "about_heading": "E-Stim Player",
         "about_version": "Version {version}",
         "about_creator": "Creator: {creator}",
-        "about_desc": "Desktop audio and session player for FLAC, M3U, XML, and ALASS2 S-Expression sessions.",
+        "about_desc": "Desktop audio and session player for FLAC, M3U, XML, and ESSound / ALASS2 S-Expression sessions.",
         "about_btn_close": "Close",
         "btn_open_session": "Open Session",
         "btn_create_session": "New / Edit Session",
@@ -125,14 +125,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "dialog_open_title": "Open Session or FLAC",
         "filter_all_supported": "Sessions, FLAC & M3U",
         "filter_flac": "FLAC Audio",
-        "filter_alass2": "ALASS2 Session",
+        "filter_essound": "E-Stim Sound (.essound)",
+        "filter_alass2": "E-Stim Sound (.alass2)",
         "filter_smartstim": "SmartStim Session",
         "filter_m3u": "M3U Playlist",
         "filter_all_files": "All Files",
         "dialog_save_track_title": "Save Track as FLAC",
         "dialog_select_base_dir": "Select Base Folder for Session Directory",
         "dialog_save_session_title": "Save Entire Session as FLAC",
-        "dialog_save_alass2_title": "Save Session (.alass2)",
+        "dialog_save_alass2_title": "Save Session (.essound / .alass2)",
         "kind_playlist": "Playlist",
         "kind_tracks": "Tracks",
         "session_header": "{name}  |  {count} {kind}  |  Total: {total}",
@@ -155,7 +156,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_track_start": "Track Start:",
         "settings_track_start_double": "Double Click",
         "settings_track_start_single": "Single Click",
-        "settings_gate_allass2_smrtstim4": "Gate TOn=0.1 / TOff=0 (.allass2, smrtstim4):",
+        "settings_gate_allass2_smrtstim4": "Gate TOn=0.1 / TOff=0 (.essound, .allass2, smrtstim4):",
         "settings_file_info": "File: {path}",
         "settings_btn_current_size": "Current Size",
         "settings_btn_save": "Save",
@@ -193,7 +194,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_pam_act": "PAM Active",
         "creator_pam_mf": "PAM Mod Freq (mf):",
         "creator_pam_md": "PAM Mod Depth (md):",
-        "creator_save_load": "Save .alass2 & Load",
+        "creator_save_load": "Save .essound",
         "creator_apply_only": "Load into Player",
         "creator_err_name": "Please enter a session name.",
     },
@@ -212,7 +213,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "about_heading": "E-Stim Player",
         "about_version": "Version {version}",
         "about_creator": "Creator: {creator}",
-        "about_desc": "Desktop-Audio- und Session-Player für FLAC-, M3U-, XML- und ALASS2-S-Expression-Sessions.",
+        "about_desc": "Desktop-Audio- und Session-Player für FLAC-, M3U-, XML- sowie ESSound- und ALASS2-S-Expression-Sessions.",
         "about_btn_close": "Schließen",
         "btn_open_session": "Session öffnen",
         "btn_create_session": "Session erstellen",
@@ -257,14 +258,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "dialog_open_title": "Session oder FLAC öffnen",
         "filter_all_supported": "Sessions, FLAC & M3U",
         "filter_flac": "FLAC Audio",
-        "filter_alass2": "ALASS2 Session",
+        "filter_essound": "E-Stim Sound (.essound)",
+        "filter_alass2": "E-Stim Sound (.alass2)",
         "filter_smartstim": "SmartStim Session",
         "filter_m3u": "M3U Playlist",
         "filter_all_files": "Alle Dateien",
         "dialog_save_track_title": "Track als FLAC speichern",
         "dialog_select_base_dir": "Basisordner für Session-Ordner auswählen",
         "dialog_save_session_title": "Ganze Session als FLAC speichern",
-        "dialog_save_alass2_title": "Session speichern (.alass2)",
+        "dialog_save_alass2_title": "Session speichern (.essound / .alass2)",
         "kind_playlist": "Playlist",
         "kind_tracks": "Tracks",
         "session_header": "{name}  |  {count} {kind}  |  Gesamt: {total}",
@@ -287,7 +289,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_track_start": "Track-Start:",
         "settings_track_start_double": "Doppelklick",
         "settings_track_start_single": "Einfachklick",
-        "settings_gate_allass2_smrtstim4": "Gate TOn=0,1 / TOff=0 (.allass2, smrtstim4):",
+        "settings_gate_allass2_smrtstim4": "Gate TOn=0,1 / TOff=0 (.essound, .allass2, smrtstim4):",
         "settings_file_info": "Datei: {path}",
         "settings_btn_current_size": "Aktuelle Größe",
         "settings_btn_save": "Speichern",
@@ -325,7 +327,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_pam_act": "PAM aktiv",
         "creator_pam_mf": "PAM Mod-Freq (mf):",
         "creator_pam_md": "PAM Mod-Hub (md):",
-        "creator_save_load": ".alass2 speichern & laden",
+        "creator_save_load": ".essound speichern",
         "creator_apply_only": "In Player laden",
         "creator_err_name": "Bitte einen Session-Namen eingeben.",
     },
@@ -403,7 +405,7 @@ def _get_meter_scale_for_path(filepath: Optional[str]) -> float:
         return WAV_METER_SCALE
     if ext == ".ogg":
         return OGG_METER_SCALE
-    if ext == ".alass2":
+    if ext in (".alass2", ".essound"):
         return ALASS2_METER_SCALE
     if ext == ".smrtstm2":
         return SMRTSTM2_METER_SCALE
@@ -751,7 +753,7 @@ class TrackConfig:
 def _resolve_allass2_smrtstim4_gate(gate_enabled: bool, t_on, t_off, *hints) -> tuple:
     if gate_enabled and (t_on is None or t_off is None):
         blob = ' '.join(str(h or '') for h in hints).lower()
-        if 'alass2' in blob or 'allass2' in blob or 'smrtstim4' in blob:
+        if 'essound' in blob or 'alass2' in blob or 'allass2' in blob or 'smrtstim4' in blob:
             return (
                 0.1 if t_on is None else t_on,
                 0.0 if t_off is None else t_off,
@@ -859,7 +861,7 @@ def format_sexp_session(session: SessionConfig) -> str:
 def save_sexp_session(filepath: str, session: SessionConfig) -> str:
     abs_fp = os.path.abspath(filepath)
     if not os.path.splitext(abs_fp)[1]:
-        abs_fp += ".alass2"
+        abs_fp += ".essound"
     os.makedirs(os.path.dirname(abs_fp), exist_ok=True)
     content = format_sexp_session(session)
     with open(abs_fp, "w", encoding="utf-8") as f:
@@ -992,7 +994,7 @@ def load_session_xml(filepath: str) -> SessionConfig:
         is_playlist=False,
         meter_scale=meter_scale,
         source_path=filepath,
-        format_name="alass2" if ext_lower == ".alass2" else ext_lower.lstrip("."),
+        format_name="essound" if ext_lower == ".essound" else ("alass2" if ext_lower == ".alass2" else ext_lower.lstrip(".")),
     )
     _sess.source_path = filepath
     _sess.format_name = "allass2"
@@ -1075,7 +1077,7 @@ def _plist_to_dict(items: List[Any]) -> dict[str, Any]:
 
 
 def load_sexp_session(filepath: str) -> SessionConfig:
-    """Loads an S-Expression session (.alass2 / :Session_name, :Track_name, :CHANNELS, :CHANNEL ...)."""
+    """Loads an S-Expression session (.essound / .alass2 / :Session_name, :Track_name, :CHANNELS, :CHANNEL ...)."""
     with open(filepath, "r", encoding="utf-8-sig", errors="replace") as f:
         raw_text = f.read()
 
@@ -1182,9 +1184,9 @@ def load_sexp_session(filepath: str) -> SessionConfig:
             )
 
     ext_lower = os.path.splitext(filepath)[1].lower()
-    meter_scale = ALASS2_METER_SCALE if ext_lower == ".alass2" else _get_meter_scale_for_path(filepath)
+    meter_scale = ALASS2_METER_SCALE if ext_lower in (".alass2", ".essound") else _get_meter_scale_for_path(filepath)
 
-    return SessionConfig(
+    sess = SessionConfig(
         name=session_name,
         channels=max_channels,
         tracks=tracks,
@@ -1194,6 +1196,13 @@ def load_sexp_session(filepath: str) -> SessionConfig:
         modification=modification,
         meter_scale=meter_scale,
     )
+    sess.source_path = filepath
+    sess.format_name = (
+        "essound"
+        if ext_lower == ".essound"
+        else ("alass2" if ext_lower == ".alass2" else ext_lower.lstrip("."))
+    )
+    return sess
 
 
 
@@ -1429,14 +1438,14 @@ def load_session_or_playlist(filepath: str) -> SessionConfig:
         return _tag_loaded_session(load_single_audio_file(filepath), "")
     if ext in (".m3u", ".m3u8"):
         return _tag_loaded_session(load_m3u_playlist(filepath), "")
-    if ext in (".alass2", ".seq", ".sexp", ".lisp", ".lsp"):
+    if ext in (".essound", ".alass2", ".seq", ".sexp", ".lisp", ".lsp"):
         return _tag_loaded_session(load_sexp_session(filepath), "")
     try:
         with open(filepath, "r", encoding="utf-8-sig", errors="replace") as f:
             head = f.read(256).lstrip()
         if head.startswith("(") and ":session_name" in head.lower():
             sess = load_sexp_session(filepath)
-            if ext != ".alass2":
+            if ext not in (".essound", ".alass2"):
                 sess.meter_scale = ALASS2_METER_SCALE
             return _tag_loaded_session(sess, "")
     except Exception:
@@ -2301,7 +2310,7 @@ class _ChannelEditorCard(ctk.CTkFrame):
 
 
 class SessionCreatorDialog(ctk.CTkToplevel):
-    """Plugin dialog to create or edit sessions via form or raw S-Expression text (.alass2)."""
+    """Plugin dialog to create or edit sessions via form or raw S-Expression text (.essound / .alass2)."""
 
     def __init__(
         self,
@@ -3137,22 +3146,21 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         if sess is None:
             return
         start_dir = self.player_app.last_dir if os.path.isdir(self.player_app.last_dir) else os.path.expanduser("~")
-        default_file = f"{sanitize_filename(sess.name)}.alass2"
+        default_file = f"{sanitize_filename(sess.name)}.essound"
         target = filedialog.asksaveasfilename(
             parent=self,
             title=self._t("dialog_save_alass2_title"),
             initialdir=start_dir,
             initialfile=default_file,
-            defaultextension=".alass2",
-            filetypes=[(self._t("filter_alass2"), "*.alass2"), (self._t("filter_all_files"), "*.*")],
+            defaultextension=".essound",
+            filetypes=[(self._t("filter_essound"), "*.essound"),
+                (self._t("filter_alass2"), "*.alass2"), (self._t("filter_all_files"), "*.*")],
         )
         if not target:
             return
         saved_fp = save_sexp_session(target, sess)
         self.player_app.last_dir = os.path.dirname(saved_fp)
-        self.player_app.last_session = saved_fp
         self._save_dialog_size()
-        self.player_app.load_file(saved_fp, preferred_track_idx=0)
         self.destroy()
 
 
@@ -4528,10 +4536,11 @@ class EStimPlayerApp(ctk.CTk):
             filetypes=[
                 (
                     self._t("filter_all_supported"),
-                    "*.json *.SmrtStm2 *.smrtstm2 *.SmrtStm4 *.alass2 *.flac *.m3u *.m3u8 *.xml *.seq *.sexp *.lisp",
+                    "*.json *.SmrtStm2 *.smrtstm2 *.SmrtStm4 *.essound *.alass2 *.flac *.m3u *.m3u8 *.xml *.seq *.sexp *.lisp",
                 ),
                 ("JSON Session / Track", "*.json"),
                 (self._t("filter_flac"), "*.flac"),
+                (self._t("filter_essound"), "*.essound"),
                 (self._t("filter_alass2"), "*.alass2"),
                 ("SmartStim2 Session", "*.SmrtStm2 *.smrtstm2"),
                 (self._t("filter_smartstim"), "*.SmrtStm4 *.xml"),
