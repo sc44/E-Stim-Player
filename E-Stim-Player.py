@@ -26,7 +26,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "2.1"
+APP_VERSION = "2.2"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -66,7 +66,7 @@ AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
-        "app_title": "E-Stim Player",
+        "app_title": "E-Stim Player 2.2",
         "menu_file": "File",
         "menu_open_session": "Open Session...",
         "menu_create_session": "Create / Edit Session...",
@@ -150,6 +150,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_width": "Window Width (px):",
         "settings_height": "Window Height (px):",
         "settings_last_dir": "Last Directory:",
+        "settings_icon_path": "App Icon:",
+        "settings_browse": "Browse…",
+        "settings_reset_icon": "Reset",
         "settings_master_vol": "Master Volume (%):",
         "settings_export_vol": "Export Volume (%):",
         "settings_language": "Language:",
@@ -199,7 +202,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Please enter a session name.",
     },
     "de": {
-        "app_title": "E-Stim Player",
+        "app_title": "E-Stim Player 2.2",
         "menu_file": "Datei",
         "menu_open_session": "Session öffnen...",
         "menu_create_session": "Session erstellen / bearbeiten...",
@@ -283,6 +286,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_width": "Fensterbreite (px):",
         "settings_height": "Fensterhöhe (px):",
         "settings_last_dir": "Letzter Ordner:",
+        "settings_icon_path": "App-Icon:",
+        "settings_browse": "Durchsuchen…",
+        "settings_reset_icon": "Standard",
         "settings_master_vol": "Master-Volumen (%):",
         "settings_export_vol": "Export-Lautstärke (%):",
         "settings_language": "Sprache:",
@@ -594,12 +600,14 @@ def load_settings(
     default_creator_width: int = 860,
     default_creator_height: int = 620,
     default_start_on_double_click: bool = True,
+    default_icon_path: str = "",
 ) -> dict:
     norm_default_loop = _normalize_loop_key(default_loop_mode, "off")
     norm_default_lang = default_language if default_language in VALID_LANGUAGES else "en"
     c_w_def = max(740, _to_int(default_creator_width, 860))
     c_h_def = max(520, _to_int(default_creator_height, 620))
     double_click_def = bool(default_start_on_double_click)
+    icon_def = str(default_icon_path or "").strip()
     fallback = {
         "window_width": default_width,
         "window_height": default_height,
@@ -613,8 +621,11 @@ def load_settings(
         "export_vol_pct": default_export_vol_pct,
         "creator_width": c_w_def,
         "creator_height": c_h_def,
+        "settings_width": 680,
+        "settings_height": 465,
         "start_on_double_click": double_click_def,
         "gate_allass2_smrtstim4": False,
+        "icon_path": icon_def,
     }
     path = get_settings_path()
     if not os.path.exists(path):
@@ -630,6 +641,8 @@ def load_settings(
         c_h = _to_int(data.get("creator_height", c_h_def), c_h_def)
         if c_w < 740 or c_h < 520:
             c_w, c_h = c_w_def, c_h_def
+        s_w = max(560, _to_int(data.get("settings_width", 680), 680))
+        s_h = max(440, _to_int(data.get("settings_height", 465), 465))
         last_dir = data.get("last_dir") or os.path.expanduser("~")
         if not os.path.isdir(last_dir):
             last_dir = os.path.expanduser("~")
@@ -651,6 +664,7 @@ def load_settings(
             export_vol_pct = max(0, min(200, _to_int(raw_exp_pct, 70)))
         start_on_double_click = parse_bool(data.get("start_on_double_click"), double_click_def)
         gate_allass2_smrtstim4 = parse_bool(data.get("gate_allass2_smrtstim4"), False)
+        icon_path = str(data.get("icon_path") or icon_def).strip()
         return {
             "window_width": w,
             "window_height": h,
@@ -664,8 +678,11 @@ def load_settings(
             "export_vol_pct": export_vol_pct,
             "creator_width": c_w,
             "creator_height": c_h,
+            "settings_width": s_w,
+            "settings_height": s_h,
             "start_on_double_click": start_on_double_click,
             "gate_allass2_smrtstim4": gate_allass2_smrtstim4,
+            "icon_path": icon_path,
         }
     except Exception:
         return fallback
@@ -684,10 +701,14 @@ def save_settings(
     export_vol_pct: Optional[int] = None,
     creator_width: int = 860,
     creator_height: int = 620,
+    settings_width: int = 680,
+    settings_height: int = 465,
     start_on_double_click: bool = True,
     gate_allass2_smrtstim4: bool = False,
+    icon_path: str = "",
 ) -> str:
     path = get_settings_path()
+    import traceback
     valid_mode = _normalize_loop_key(loop_mode, "off")
     valid_lang = language if language in VALID_LANGUAGES else "en"
     session_val = os.path.abspath(last_session) if last_session else None
@@ -700,6 +721,9 @@ def save_settings(
         if (export_vol_pct is not None and not isinstance(export_vol_pct, bool))
         else None
     )
+    safe_sw = max(560, _to_int(settings_width, 680))
+    safe_sh = max(440, _to_int(settings_height, 465))
+
     payload = {
         "window_width": _to_int(width, 900),
         "window_height": _to_int(height, 620),
@@ -713,14 +737,15 @@ def save_settings(
         "export_vol_pct": exp_pct_val,
         "creator_width": safe_cw,
         "creator_height": safe_ch,
+        "settings_width": safe_sw,
+        "settings_height": safe_sh,
         "start_on_double_click": bool(start_on_double_click),
         "gate_allass2_smrtstim4": bool(gate_allass2_smrtstim4),
+        "icon_path": str(icon_path or "").strip(),
     }
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)
     return path
-
-
 @dataclass
 class SubtrackConfig:
     index: int
@@ -2333,6 +2358,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         self.minsize(740, 520)
         self.transient(master)
         self.grab_set()
+        self.bind("<Configure>", lambda e: self.lbl_info.configure(wraplength=max(260, e.width - 32)) if getattr(self, "lbl_info", None) is not None else None)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self._tracks: List[TrackConfig] = self._init_tracks(base_session)
@@ -2521,15 +2547,17 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         )
 
     def _save_dialog_size(self):
-        self.update_idletasks()
-        fallback_w = max(740, _to_int(getattr(self.player_app, "creator_width", 860), 860))
-        fallback_h = max(520, _to_int(getattr(self.player_app, "creator_height", 620), 620))
-        w = self.winfo_width() if self.winfo_width() >= 740 else fallback_w
-        h = self.winfo_height() if self.winfo_height() >= 520 else fallback_h
+        try:
+            self.update_idletasks()
+            w = int(self.winfo_width())
+            h = int(self.winfo_height())
+        except Exception:
+            return
+        if w < 560 or h < 440:
+            return
         self.player_app.creator_width = w
         self.player_app.creator_height = h
         self.player_app._persist_current_settings()
-
     def _on_close(self):
         self._save_dialog_size()
         self.destroy()
@@ -2643,9 +2671,47 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         self.card_ch1.load_subtrack(subs[1], gate_enabled=_gate_flag, gate_hints=_gate_hints)
         self._highlight_selected()
 
+    def _scroll_track_into_view(self, idx: int) -> None:
+        if not self.winfo_exists():
+            return
+        if not (0 <= idx < len(self._track_buttons)):
+            return
+        scroll = getattr(self, "track_scroll", None)
+        canvas = getattr(scroll, "_parent_canvas", None) if scroll is not None else None
+        if canvas is None or not canvas.winfo_exists():
+            return
+        btn = self._track_buttons[idx]
+        if not btn.winfo_exists():
+            return
+        try:
+            canvas.update_idletasks()
+            bbox = canvas.bbox("all")
+            if not bbox:
+                return
+            _, top_y, _, bottom_y = bbox
+            total_h = bottom_y - top_y
+            view_h = canvas.winfo_height()
+            if total_h <= view_h or view_h <= 1:
+                return
+            btn_top = btn.winfo_rooty() - canvas.winfo_rooty() + canvas.canvasy(0)
+            btn_bottom = btn_top + btn.winfo_height()
+            view_top = canvas.canvasy(0)
+            view_bottom = view_top + view_h
+            if btn_top < view_top:
+                target_frac = max(0.0, (btn_top - top_y - 8) / total_h)
+                canvas.yview_moveto(target_frac)
+            elif btn_bottom > view_bottom:
+                target_frac = max(0.0, min(1.0, (btn_bottom - view_h - top_y + 8) / total_h))
+                canvas.yview_moveto(target_frac)
+        except Exception:
+            pass
+
     def _highlight_selected(self):
         for i, btn in enumerate(self._track_buttons):
             btn.configure(fg_color=("#1f6aa5", "#1f6aa5") if i == self._selected_idx else ("gray75", "gray25"))
+        if 0 <= self._selected_idx < len(self._track_buttons) and hasattr(self, "after_idle"):
+            idx = self._selected_idx
+            self.after_idle(lambda i=idx: self._scroll_track_into_view(i))
 
     def _rebuild_track_list(self):
         for b in self._track_buttons:
@@ -2696,6 +2762,34 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         next_idx = min(self._selected_idx, len(self._tracks) - 1)
         self._rebuild_track_list()
         self._load_track_to_form(next_idx)
+
+    def _has_active_form_focus(self) -> bool:
+        try:
+            focused = self.focus_get()
+        except Exception:
+            return False
+        w = focused
+        while w is not None:
+            if w is self:
+                return True
+            w = getattr(w, "master", None)
+        return False
+
+    def sync_selected_track_index(self, track_idx: int) -> None:
+        if not self.winfo_exists():
+            return
+        tracks = getattr(self, "_tracks", None) or []
+        if not tracks:
+            return
+        idx = max(0, min(len(tracks) - 1, _to_int(track_idx, 0)))
+        prev_idx = getattr(self, "_selected_idx", -1)
+        self._selected_idx = idx
+        if hasattr(self, "_highlight_selected"):
+            self._highlight_selected()
+        if getattr(self, "_dirty", False) or self._has_active_form_focus():
+            return
+        if prev_idx != idx and hasattr(self, "_load_track_to_form"):
+            self._load_track_to_form(idx)
 
     def _export_selected_track_json(self):
         if not (0 <= self._selected_idx < len(self._tracks)):
@@ -3171,8 +3265,9 @@ class AboutDialog(ctk.CTkToplevel):
         super().__init__(master=master)
         self.lang = language if language in VALID_LANGUAGES else "en"
         self.title(tr_text(self.lang, "about_title"))
-        self.geometry("390x235")
-        self.resizable(False, False)
+        self.geometry("420x200")
+        self.minsize(400, 200)
+        self.resizable(True, True)
         self.transient(master)
         self.grab_set()
 
@@ -3182,21 +3277,21 @@ class AboutDialog(ctk.CTkToplevel):
             master=self,
             text=tr_text(self.lang, "about_heading"),
             font=ctk.CTkFont(size=18, weight="bold"),
-        ).grid(row=0, column=0, padx=20, pady=(18, 2))
+        ).grid(row=0, column=0, padx=20, pady=(13, 2))
 
         ctk.CTkLabel(
             master=self,
             text=tr_text(self.lang, "about_version", version=APP_VERSION),
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color="#3b8ed0",
-        ).grid(row=1, column=0, padx=20, pady=(0, 2))
+        ).grid(row=1, column=0, padx=20, pady=(2, 2))
 
         ctk.CTkLabel(
             master=self,
             text=tr_text(self.lang, "about_creator", creator=APP_CREATOR),
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color="gray80",
-        ).grid(row=2, column=0, padx=20, pady=(0, 8))
+        ).grid(row=2, column=0, padx=20, pady=(2, 3))
 
         ctk.CTkLabel(
             master=self,
@@ -3204,14 +3299,14 @@ class AboutDialog(ctk.CTkToplevel):
             wraplength=340,
             justify="center",
             font=ctk.CTkFont(size=12),
-        ).grid(row=3, column=0, padx=20, pady=(0, 14))
+        ).grid(row=3, column=0, padx=20, pady=(2, 9))
 
         ctk.CTkButton(
             master=self,
             text=tr_text(self.lang, "about_btn_close"),
             width=110,
             command=self.destroy,
-        ).grid(row=4, column=0, padx=20, pady=(0, 16))
+        ).grid(row=4, column=0, padx=20, pady=(2, 11))
 
 
 class SettingsDialog(ctk.CTkToplevel):
@@ -3227,15 +3322,36 @@ class SettingsDialog(ctk.CTkToplevel):
         language: str = "en",
         export_vol_pct: Optional[int] = None,
         start_on_double_click: bool = True,
+        icon_path: str = "",
     ):
         super().__init__(master=master)
         self.player_app = master
         self.lang = language if language in VALID_LANGUAGES else "en"
         self.title(tr_text(self.lang, "settings_title"))
-        self.geometry("460x420")
-        self.resizable(False, False)
+        sw = max(560, _to_int(getattr(master, "settings_width", 680), 680))
+        sh = max(440, _to_int(getattr(master, "settings_height", 465), 465))
+        dlg_w = max(560, _to_int(getattr(master, "settings_width", 680), 680))
+        dlg_h = max(440, _to_int(getattr(master, "settings_height", 465), 465))
+        self.geometry(f"{dlg_w}x{dlg_h}")
+        self.minsize(560, 440)
+        self.wm_maxsize(4096, 4096)
+        self.resizable(True, True)
+        self._last_dialog_w = sw
+        self._last_dialog_h = sh
+        self.bind("<Configure>", self._on_settings_configure, add="+")
+        self.protocol("WM_DELETE_WINDOW", self._on_settings_close)
         self.transient(master)
         self.grab_set()
+        self._dialog_ready = False
+        self._settings_init_done = False
+        self._ready_after_id = None
+        self._init_after_id = None
+        def _arm_dialog_ready():
+            if self.winfo_exists():
+                self._settings_init_done = True
+                self._dialog_ready = True
+        self._init_after_id = self.after(150, lambda: setattr(self, "_settings_init_done", True) if self.winfo_exists() else None)
+        self._ready_after_id = self.after(450, _arm_dialog_ready)
 
         self.grid_columnconfigure(1, weight=1)
 
@@ -3260,33 +3376,61 @@ class SettingsDialog(ctk.CTkToplevel):
         self.entry_last_dir.insert(0, last_dir)
         self.entry_last_dir.grid(row=2, column=1, padx=(8, 16), pady=6, sticky="ew")
 
-        ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_master_vol")).grid(
+        ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_icon_path")).grid(
             row=3, column=0, padx=(16, 8), pady=6, sticky="w"
+        )
+        icon_row = ctk.CTkFrame(master=self, fg_color="transparent")
+        icon_row.grid(row=3, column=1, padx=(8, 16), pady=6, sticky="ew")
+        icon_row.grid_columnconfigure(0, weight=1)
+        self.entry_icon_path = ctk.CTkEntry(
+            master=icon_row,
+            placeholder_text="e-stim-player.png oder /pfad/zum/icon.png",
+        )
+        self.entry_icon_path.grid(row=0, column=0, sticky="ew")
+        if icon_path:
+            self.entry_icon_path.insert(0, icon_path)
+        ctk.CTkButton(
+            master=icon_row,
+            text=tr_text(self.lang, "settings_browse"),
+            width=96,
+            command=self._browse_icon_path,
+        ).grid(row=0, column=1, padx=(6, 0))
+        ctk.CTkButton(
+            master=icon_row,
+            text=tr_text(self.lang, "settings_reset_icon"),
+            width=76,
+            fg_color="transparent",
+            border_width=1,
+            command=self._reset_icon_path,
+        ).grid(row=0, column=2, padx=(6, 0))
+
+        ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_master_vol")).grid(
+            row=4, column=0, padx=(16, 8), pady=6, sticky="w"
         )
         self.entry_vol = ctk.CTkEntry(master=self)
         self.entry_vol.insert(0, str(int(round(master_vol * 100))))
-        self.entry_vol.grid(row=3, column=1, padx=(8, 16), pady=6, sticky="ew")
+        self.entry_vol.grid(row=4, column=1, padx=(8, 16), pady=6, sticky="ew")
 
         ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_export_vol")).grid(
-            row=4, column=0, padx=(16, 8), pady=6, sticky="w"
+            row=5, column=0, padx=(16, 8), pady=6, sticky="w"
         )
         self.entry_export_vol = ctk.CTkEntry(master=self)
         if export_vol_pct is not None and not isinstance(export_vol_pct, bool):
             self.entry_export_vol.insert(0, str(max(0, min(200, _to_int(export_vol_pct, 70)))))
-        self.entry_export_vol.grid(row=4, column=1, padx=(8, 16), pady=6, sticky="ew")
+        self.entry_export_vol.grid(row=5, column=1, padx=(8, 16), pady=6, sticky="ew")
 
         ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_language")).grid(
-            row=5, column=0, padx=(16, 8), pady=6, sticky="w"
+            row=6, column=0, padx=(16, 8), pady=6, sticky="w"
         )
         self.option_lang = ctk.CTkOptionMenu(
             master=self,
             values=[LANGUAGE_LABELS[code] for code in VALID_LANGUAGES],
         )
         self.option_lang.set(LANGUAGE_LABELS.get(self.lang, "English"))
-        self.option_lang.grid(row=5, column=1, padx=(8, 16), pady=6, sticky="ew")
+        self.option_lang.grid(row=6, column=1, padx=(8, 16), pady=6, sticky="ew")
 
         ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_track_start")).grid(
-            row=6, column=0, padx=(16, 8), pady=6, sticky="w"
+            row=7, column=0, padx=(16, 8), pady=6, sticky="w"
         )
         self._label_double = tr_text(self.lang, "settings_track_start_double")
         self._label_single = tr_text(self.lang, "settings_track_start_single")
@@ -3295,13 +3439,13 @@ class SettingsDialog(ctk.CTkToplevel):
             values=[self._label_double, self._label_single],
         )
         self.option_track_start.set(self._label_double if bool(start_on_double_click) else self._label_single)
-        self.option_track_start.grid(row=6, column=1, padx=(8, 16), pady=6, sticky="ew")
+        self.option_track_start.grid(row=7, column=1, padx=(8, 16), pady=6, sticky="ew")
 
         ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_gate_allass2_smrtstim4")).grid(
-            row=7, column=0, padx=(16, 8), pady=6, sticky="w"
+            row=8, column=0, padx=(16, 8), pady=6, sticky="w"
         )
         self.switch_gate_allass2_smrtstim4 = ctk.CTkSwitch(master=self, text="")
-        self.switch_gate_allass2_smrtstim4.grid(row=7, column=1, padx=(8, 16), pady=6, sticky="w")
+        self.switch_gate_allass2_smrtstim4.grid(row=8, column=1, padx=(8, 16), pady=6, sticky="w")
         if bool(getattr(self.player_app, "gate_allass2_smrtstim4", False)):
             self.switch_gate_allass2_smrtstim4.select()
         else:
@@ -3312,10 +3456,10 @@ class SettingsDialog(ctk.CTkToplevel):
             font=ctk.CTkFont(size=11),
             text_color="gray70",
         )
-        self.lbl_info.grid(row=8, column=0, columnspan=2, padx=16, pady=(6, 4), sticky="w")
+        self.lbl_info.grid(row=9, column=0, columnspan=2, padx=16, pady=(6, 4), sticky="w")
 
         btn_frame = ctk.CTkFrame(master=self, fg_color="transparent")
-        btn_frame.grid(row=9, column=0, columnspan=2, padx=16, pady=(10, 14), sticky="ew")
+        btn_frame.grid(row=10, column=0, columnspan=2, padx=16, pady=(10, 14), sticky="ew")
         btn_frame.grid_columnconfigure((0, 1), weight=1)
 
         ctk.CTkButton(
@@ -3367,6 +3511,7 @@ class SettingsDialog(ctk.CTkToplevel):
         start_double_click = self.option_track_start.get().strip() == self._label_double
         last_dir = self.entry_last_dir.get().strip() or self.player_app.last_dir
         gate_flag = bool(self.switch_gate_allass2_smrtstim4.get()) if hasattr(self, "switch_gate_allass2_smrtstim4") else False
+        icon_path = self.entry_icon_path.get().strip()
         self.player_app.apply_and_save_settings(
             w,
             h,
@@ -3376,9 +3521,69 @@ class SettingsDialog(ctk.CTkToplevel):
             export_vol_pct=parsed_exp_vol,
             start_on_double_click=start_double_click,
             gate_allass2_smrtstim4=gate_flag,
+            icon_path=icon_path,
         )
+        self._save_settings_dialog_size()
         self.destroy()
 
+    def _browse_icon_path(self):
+        current = self.entry_icon_path.get().strip()
+        start_dir = (
+            os.path.dirname(current)
+            if os.path.isfile(current)
+            else (self.player_app.last_dir if os.path.isdir(self.player_app.last_dir) else os.path.expanduser("~"))
+        )
+        selected = filedialog.askopenfilename(
+            parent=self,
+            initialdir=start_dir,
+            title=tr_text(self.lang, "settings_icon_path"),
+            filetypes=[("PNG-Dateien", "*.png"), ("Alle Dateien", "*.*")],
+        )
+        if selected:
+            self.entry_icon_path.delete(0, "end")
+            self.entry_icon_path.insert(0, selected)
+
+    def _reset_icon_path(self):
+        self.entry_icon_path.delete(0, "end")
+        self.player_app.icon_path = ""
+        self.player_app.load_app_icon()
+
+
+    def _on_settings_configure(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        w = int(getattr(event, "width", 0) or 0)
+        h = int(getattr(event, "height", 0) or 0)
+        if w >= 560 and h >= 440:
+            self._last_dialog_w = w
+            self._last_dialog_h = h
+
+    def _on_settings_close(self):
+        self._save_settings_dialog_size()
+        self.destroy()
+
+    def _save_settings_dialog_size(self):
+        if not getattr(self, '_dialog_ready', False):
+            return
+        if not getattr(self, '_settings_init_done', False):
+            return
+        app = getattr(self, "player_app", None) or getattr(self, "master", None)
+        if app is None:
+            return
+        try:
+            self.update_idletasks()
+            w = int(self.winfo_width())
+            h = int(self.winfo_height())
+        except Exception:
+            w, h = 0, 0
+        if w < 560:
+            w = getattr(self, "_last_dialog_w", getattr(app, "settings_width", 680))
+        if h < 440:
+            h = getattr(self, "_last_dialog_h", getattr(app, "settings_height", 465))
+        app.settings_width = max(560, int(w))
+        app.settings_height = max(440, int(h))
+        if hasattr(app, "_persist_current_settings"):
+            app._persist_current_settings()
 
 class EStimPlayerApp(ctk.CTk):
     def __init__(self, initial_file: Optional[str] = None, sample_rate: int = DEFAULT_SAMPLE_RATE):
@@ -3391,6 +3596,8 @@ class EStimPlayerApp(ctk.CTk):
         win_h = loaded["window_height"]
         self.creator_width = max(740, _to_int(loaded.get("creator_width", 860), 860))
         self.creator_height = max(520, _to_int(loaded.get("creator_height", 620), 620))
+        self.settings_width = max(560, _to_int(loaded.get("settings_width", 680), 680))
+        self.settings_height = max(440, _to_int(loaded.get("settings_height", 465), 465))
         self.last_dir = loaded["last_dir"]
         self.master_vol = _to_float(loaded["master_vol"], 0.7)
         self.pan = max(-1.0, min(1.0, _to_float(loaded.get("pan", 0.0), 0.0)))
@@ -3400,6 +3607,7 @@ class EStimPlayerApp(ctk.CTk):
         self.export_vol_pct: Optional[int] = loaded.get("export_vol_pct")
         self.start_on_double_click: bool = parse_bool(loaded.get("start_on_double_click"), True)
         self.gate_allass2_smrtstim4: bool = parse_bool(loaded.get("gate_allass2_smrtstim4"), False)
+        self.icon_path: str = str(loaded.get("icon_path") or "").strip()
         globals()["_ACTIVE_GATE_ALLASS2_SMRTSTIM4"] = bool(self.gate_allass2_smrtstim4)
 
         self.title(self._t("app_title"))
@@ -3436,13 +3644,25 @@ class EStimPlayerApp(ctk.CTk):
 
     def load_app_icon(self):
         script_dir = os.path.dirname(os.path.abspath(__file__))
-        icon_path = os.path.join(script_dir, "/usr/share/pixmaps/e-stim-player.png")
+        configured_path = str(getattr(self, "icon_path", "") or "").strip()
+        candidates: list[str] = []
+        if configured_path:
+            expanded = os.path.expanduser(configured_path)
+            if os.path.isabs(expanded):
+                candidates.append(expanded)
+            else:
+                candidates.append(os.path.join(script_dir, expanded))
+        candidates.extend([
+            os.path.join(script_dir, "e-stim-player.png"),
+            "/usr/share/pixmaps/e-stim-player.png",
+        ])
+        icon_path = next((p for p in candidates if os.path.isfile(p)), None)
 
-        if os.path.exists(icon_path):
+        if icon_path:
             try:
                 self.icon_image = tk.PhotoImage(file=icon_path)
                 self.iconphoto(True, self.icon_image)
-                print("Icon erfolgreich geladen.")
+                print(f"Icon erfolgreich geladen: {icon_path}")
             except Exception as e:
                 print(f"Fehler beim Laden des Icons (wird ignoriert): {e}")
         else:
@@ -3673,6 +3893,23 @@ class EStimPlayerApp(ctk.CTk):
         menubar.add_cascade(label=self._t("menu_file"), menu=file_menu)
         self.configure(menu=menubar)
 
+
+    def _sync_editor_selection_on_stop(self, track_idx: int) -> None:
+        tracks = getattr(self, "tracks", None) or []
+        if not tracks:
+            self.selected_track_idx = -1
+            return
+        idx = max(0, min(len(tracks) - 1, int(track_idx)))
+        if getattr(self, "_syncing_track_selection", False):
+            return
+        self._syncing_track_selection = True
+        try:
+            self.selected_track_idx = idx
+            # Passe den Widget-Aufruf an dein Track-List-Widget an:
+            # z. B. Listbox: self.track_listbox.selection_clear(0, "end"); self.track_listbox.selection_set(idx); self.track_listbox.see(idx)
+        finally:
+            self._syncing_track_selection = False
+
     def open_about(self):
         with self._lock:
             lang = self.language
@@ -3686,7 +3923,7 @@ class EStimPlayerApp(ctk.CTk):
             cur_idx = max(0, min(cur_idx, len(cur_session.tracks) - 1))
         else:
             cur_idx = 0
-        SessionCreatorDialog(self, base_session=cur_session, initial_track_idx=cur_idx)
+        self._session_creator_dialog = SessionCreatorDialog(self, base_session=cur_session, initial_track_idx=cur_idx)
 
     def _bind_track_button_events(self, btn: ctk.CTkButton, idx: int):
         btn.unbind("<Double-Button-1>")
@@ -3863,6 +4100,10 @@ class EStimPlayerApp(ctk.CTk):
             exp_pct = self.export_vol_pct
             c_w = max(740, _to_int(self.creator_width, 860))
             c_h = max(520, _to_int(self.creator_height, 620))
+            self.settings_width = max(560, _to_int(getattr(self, "settings_width", 680), 680))
+            self.settings_height = max(440, _to_int(getattr(self, "settings_height", 465), 465))
+            s_w = max(560, _to_int(getattr(self, "settings_width", 680), 680))
+            s_h = max(440, _to_int(getattr(self, "settings_height", 465), 465))
             start_dc = bool(self.start_on_double_click)
         return save_settings(
             w,
@@ -3877,8 +4118,11 @@ class EStimPlayerApp(ctk.CTk):
             export_vol_pct=exp_pct,
             creator_width=c_w,
             creator_height=c_h,
+            settings_width=s_w,
+            settings_height=s_h,
             start_on_double_click=start_dc,
             gate_allass2_smrtstim4=bool(getattr(self, "gate_allass2_smrtstim4", False)),
+            icon_path=getattr(self, "icon_path", ""),
         )
 
     def on_close(self):
@@ -3902,6 +4146,7 @@ class EStimPlayerApp(ctk.CTk):
             language=lang,
             export_vol_pct=exp_pct,
             start_on_double_click=start_dc,
+            icon_path=getattr(self, "icon_path", ""),
         )
 
     def apply_and_save_settings(
@@ -3914,6 +4159,7 @@ class EStimPlayerApp(ctk.CTk):
         export_vol_pct: Optional[int] = None,
         start_on_double_click: Optional[bool] = None,
         gate_allass2_smrtstim4: Optional[bool] = None,
+        icon_path: Optional[str] = None,
     ) -> str:
         self.last_dir = last_dir
         new_lang = language if (language in VALID_LANGUAGES) else self.language
@@ -3932,6 +4178,8 @@ class EStimPlayerApp(ctk.CTk):
             if gate_allass2_smrtstim4 is not None:
                 self.gate_allass2_smrtstim4 = bool(gate_allass2_smrtstim4)
                 globals()["_ACTIVE_GATE_ALLASS2_SMRTSTIM4"] = bool(self.gate_allass2_smrtstim4)
+            if icon_path is not None:
+                self.icon_path = str(icon_path).strip()
             exp_pct = self.export_vol_pct
             c_w = max(740, _to_int(self.creator_width, 860))
             c_h = max(520, _to_int(self.creator_height, 620))
@@ -3941,6 +4189,8 @@ class EStimPlayerApp(ctk.CTk):
         self.geometry(f"{_to_int(width, 900)}x{_to_int(height, 620)}")
         self._apply_language_to_ui()
         self._rebind_track_buttons()
+        s_w = max(560, _to_int(getattr(self, "settings_width", 680), 680))
+        s_h = max(440, _to_int(getattr(self, "settings_height", 465), 465))
         saved_path = save_settings(
             width,
             height,
@@ -3954,8 +4204,13 @@ class EStimPlayerApp(ctk.CTk):
             export_vol_pct=exp_pct,
             creator_width=c_w,
             creator_height=c_h,
+            settings_width=s_w,
+            settings_height=s_h,
             start_on_double_click=start_dc,
+            gate_allass2_smrtstim4=bool(getattr(self, "gate_allass2_smrtstim4", False)),
+            icon_path=getattr(self, "icon_path", ""),
         )
+        self.load_app_icon()
         if hasattr(self, "lbl_status"):
             self.lbl_status.configure(text=self._t("status_settings_saved", path=saved_path))
         return saved_path
@@ -4798,6 +5053,16 @@ class EStimPlayerApp(ctk.CTk):
         self._refresh_session_progress_from_state()
         self.lbl_status.configure(text=self._t("status_paused"))
 
+    def _sync_track_editor_on_stop(self) -> None:
+        idx = max(0, _to_int(getattr(self, "current_track_idx", 0), 0))
+        if self.session and getattr(self.session, "tracks", None):
+            idx = min(idx, len(self.session.tracks) - 1)
+        self.last_track_idx = idx
+        dlg = getattr(self, "_session_creator_dialog", None)
+        if dlg is not None and hasattr(dlg, "winfo_exists") and dlg.winfo_exists():
+            if hasattr(dlg, "sync_selected_track_index"):
+                dlg.sync_selected_track_index(idx)
+
     def on_stop_click(self, reset_track: bool = False):
         with self._lock:
             self.is_playing = False
@@ -4828,6 +5093,7 @@ class EStimPlayerApp(ctk.CTk):
         # set detail_box Vol L/R to 0.00 on stop
         if hasattr(self, '_sync_detail_box_lr_vol'):
             self._sync_detail_box_lr_vol(0.0, 0.0)
+        self._sync_track_editor_on_stop()
 
     def _playback_loop(self):
         sr = int(max(8000, _to_int(self.sample_rate, DEFAULT_SAMPLE_RATE)))
