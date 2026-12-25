@@ -26,7 +26,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "2.2"
+APP_VERSION = "2.3"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -66,7 +66,7 @@ AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
-        "app_title": "E-Stim Player 2.2",
+        "app_title": "E-Stim Player 2.3",
         "menu_file": "File",
         "menu_open_session": "Open Session...",
         "menu_create_session": "Create / Edit Session...",
@@ -202,7 +202,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Please enter a session name.",
     },
     "de": {
-        "app_title": "E-Stim Player 2.2",
+        "app_title": "E-Stim Player 2.3",
         "menu_file": "Datei",
         "menu_open_session": "Session öffnen...",
         "menu_create_session": "Session erstellen / bearbeiten...",
@@ -2485,6 +2485,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
 
         self.raw_textbox = ctk.CTkTextbox(tab_raw, font=ctk.CTkFont(family="Consolas", size=12))
         self.raw_textbox.grid(row=1, column=0, padx=4, pady=(0, 4), sticky="nsew")
+        self._attach_raw_context_menu(self.raw_textbox)
 
         footer = ctk.CTkFrame(self)
         footer.grid(row=2, column=0, padx=14, pady=(6, 12), sticky="ew")
@@ -2706,6 +2707,402 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
+
+    def _is_de_lang(self) -> bool:
+        try:
+            lang = str(
+                getattr(self, "lang", "")
+                or getattr(getattr(self, "parent", None), "lang", "")
+                or ""
+            ).lower()
+            return lang.startswith("de") or "deutsch" in lang
+        except Exception:
+            return True
+
+    def _attach_raw_context_menu(self, widget) -> None:
+        if widget is None:
+            return
+        textbox = getattr(widget, "_textbox", widget)
+        try:
+            textbox.configure(undo=True)
+        except Exception:
+            pass
+
+        menu = tk.Menu(self, tearoff=0)
+        toplevel = self.winfo_toplevel()
+        dismiss_bindings = []
+
+        def _hide_menu(_event=None) -> None:
+            try:
+                menu.unpost()
+            except Exception:
+                pass
+            for target, seq, funcid in dismiss_bindings:
+                try:
+                    if target.winfo_exists():
+                        target.unbind(seq, funcid)
+                except Exception:
+                    pass
+            dismiss_bindings.clear()
+
+        def _has_selection() -> bool:
+            try:
+                return bool(textbox.tag_ranges("sel"))
+            except Exception:
+                return False
+
+        def _can_undo() -> bool:
+            try:
+                return bool(int(textbox.tk.call(textbox._w, "edit", "canundo")))
+            except Exception:
+                return False
+
+        def _undo() -> str:
+            try:
+                textbox.event_generate("<<Undo>>")
+            except Exception:
+                pass
+            _hide_menu()
+            return "break"
+
+        def _cut() -> str:
+            try:
+                textbox.event_generate("<<Cut>>")
+            except Exception:
+                pass
+            _hide_menu()
+            return "break"
+
+        def _copy() -> str:
+            try:
+                textbox.event_generate("<<Copy>>")
+            except Exception:
+                pass
+            _hide_menu()
+            return "break"
+
+        def _paste() -> str:
+            try:
+                textbox.event_generate("<<Paste>>")
+            except Exception:
+                pass
+            _hide_menu()
+            return "break"
+
+        def _delete() -> str:
+            try:
+                if _has_selection():
+                    textbox.delete("sel.first", "sel.last")
+            except Exception:
+                pass
+            _hide_menu()
+            return "break"
+
+        def _on_outside_click(event) -> None:
+            if event.widget is menu:
+                return
+            _hide_menu()
+
+        def _open_in_new_editor_window() -> str:
+            initial_text = ""
+            try:
+                initial_text = toplevel.clipboard_get()
+            except Exception:
+                initial_text = ""
+
+            if not initial_text:
+                try:
+                    if _has_selection():
+                        initial_text = textbox.get("sel.first", "sel.last")
+                    else:
+                        initial_text = textbox.get("1.0", "end-1c")
+                except Exception:
+                    initial_text = ""
+
+            win = ctk.CTkToplevel(toplevel)
+            _win_is_de = self._is_de_lang()
+            win.title("Raw S-Expression Editor" if not _win_is_de else "Raw S-Expression-Editor")
+            win.geometry("820x580")
+            try:
+                win.transient(toplevel)
+            except Exception:
+                pass
+
+            win.grid_columnconfigure(0, weight=1)
+            win.grid_rowconfigure(0, weight=1)
+
+            editor = ctk.CTkTextbox(win, font=ctk.CTkFont(family="Consolas", size=12))
+            editor.grid(row=0, column=0, padx=10, pady=(10, 6), sticky="nsew")
+
+            editor_inner = getattr(editor, "_textbox", editor)
+            try:
+                editor_inner.configure(undo=True)
+            except Exception:
+                pass
+
+            if initial_text:
+                editor.insert("1.0", initial_text)
+                try:
+                    editor_inner.edit_reset()
+                except Exception:
+                    pass
+
+            self._attach_raw_context_menu(editor)
+
+            bar = ctk.CTkFrame(win, fg_color="transparent")
+            bar.grid(row=1, column=0, padx=10, pady=(0, 10), sticky="ew")
+            bar.grid_columnconfigure(3, weight=1)
+
+            status_lbl = ctk.CTkLabel(bar, text="", anchor="w", justify="left", wraplength=360)
+            status_lbl.grid(row=0, column=3, padx=(10, 0), sticky="ew")
+
+            _last_wrap = [360]
+            def _update_status_wrap(_event=None) -> None:
+                try:
+                    bar.update_idletasks()
+                    used_w = sum(
+                        w.winfo_width() for w in bar.grid_slaves(row=0)
+                        if w is not status_lbl
+                    )
+                    avail = max(180, bar.winfo_width() - used_w - 24)
+                    if abs(avail - _last_wrap[0]) > 8:
+                        _last_wrap[0] = avail
+                        status_lbl.configure(wraplength=avail)
+                except Exception:
+                    pass
+
+            bar.bind("<Configure>", _update_status_wrap, add="+")
+
+            def _is_de() -> bool:
+                return self._is_de_lang()
+
+            def _validate_editor() -> bool:
+                raw_txt = editor.get("1.0", "end").strip()
+                is_de = _is_de()
+                if not raw_txt:
+                    msg = "S-Expression-Text ist leer." if is_de else "S-expression text is empty."
+                    status_lbl.configure(text=msg)
+                    return False
+                bracket_err = self._validate_sexp_brackets(raw_txt, is_de)
+                if bracket_err:
+                    status_lbl.configure(text=bracket_err)
+                    return False
+                try:
+                    forms = _parse_sexp_forms(_tokenize_sexp(raw_txt))
+                except Exception as exc:
+                    status_lbl.configure(text=str(exc))
+                    return False
+                if not forms:
+                    msg = "Keine gültigen S-Expression-Blöcke gefunden." if is_de else "No valid S-expression forms found."
+                    status_lbl.configure(text=msg)
+                    return False
+                param_err = self._validate_sexp_parameters(forms)
+                if param_err:
+                    status_lbl.configure(text=param_err)
+                    return False
+                status_lbl.configure(text="Syntax OK" if is_de else "Syntax OK")
+                return True
+
+            def _load_into_player() -> None:
+                if not _validate_editor():
+                    return
+                raw_txt = editor.get("1.0", "end").strip()
+                self.raw_textbox.delete("1.0", "end")
+                self.raw_textbox.insert("1.0", raw_txt)
+                try:
+                    getattr(self.raw_textbox, "_textbox", self.raw_textbox).edit_reset()
+                except Exception:
+                    pass
+                sess = None
+                try:
+                    sess = self._parse_raw_text_to_session()
+                except Exception:
+                    sess = None
+                if sess is not None:
+                    for cb_name in ("on_session_created", "apply_session", "load_session_config", "set_session"):
+                        target = getattr(self, cb_name, None) or getattr(getattr(self, "parent", None), cb_name, None)
+                        if callable(target):
+                            try:
+                                target(sess)
+                                break
+                            except Exception:
+                                pass
+                try:
+                    self._sync_raw_to_form()
+                except Exception:
+                    pass
+                status_lbl.configure(
+                    text="In Player übernommen." if _is_de() else "Loaded into player."
+                )
+
+            def _save_essound() -> None:
+                from pathlib import Path
+                from tkinter import filedialog
+
+                if not _validate_editor():
+                    return
+
+                is_de = _is_de()
+                path = filedialog.asksaveasfilename(
+                    parent=win,
+                    title="Session als .essound speichern" if is_de else "Save session as .essound",
+                    defaultextension=".essound",
+                    filetypes=[
+                        ("E-Stim Session (.essound)", "*.essound"),
+                        ("Alle Dateien" if is_de else "All files", "*.*"),
+                    ],
+                )
+                if not path:
+                    return
+
+                target_path = Path(path)
+                if target_path.suffix.lower() != ".essound":
+                    target_path = Path(f"{path}.essound")
+
+                raw_txt = editor.get("1.0", "end").strip() + "\n"
+                sess = None
+                old_txt = None
+                try:
+                    old_txt = self.raw_textbox.get("1.0", "end")
+                    self.raw_textbox.delete("1.0", "end")
+                    self.raw_textbox.insert("1.0", raw_txt)
+                    sess = self._parse_raw_text_to_session()
+                except Exception:
+                    sess = None
+                finally:
+                    if old_txt is not None:
+                        try:
+                            self.raw_textbox.delete("1.0", "end")
+                            self.raw_textbox.insert("1.0", old_txt)
+                            getattr(self.raw_textbox, "_textbox", self.raw_textbox).edit_reset()
+                        except Exception:
+                            pass
+
+                saved = False
+                last_err = None
+                saver = globals().get("save_sexp_session")
+                if sess is not None and callable(saver):
+                    try:
+                        saver(target_path, sess)
+                        saved = True
+                    except Exception as exc:
+                        last_err = exc
+
+                if not saved:
+                    try:
+                        target_path.write_text(raw_txt, encoding="utf-8")
+                        saved = True
+                    except Exception as exc:
+                        last_err = exc
+
+                if saved:
+                    status_lbl.configure(
+                        text=f"Gespeichert: {target_path.name}" if is_de else f"Saved: {target_path.name}"
+                    )
+                else:
+                    detail = str(last_err) if last_err else ("Unbekannter Schreibfehler" if is_de else "Unknown write error")
+                    status_lbl.configure(
+                        text=f"Speicherfehler: {detail}" if is_de else f"Save error: {detail}"
+                    )
+
+            ctk.CTkButton(
+                bar,
+                text="Syntax prüfen" if _is_de() else "Check syntax",
+                command=_validate_editor,
+            ).grid(row=0, column=0, padx=(0, 6))
+            ctk.CTkButton(
+                bar,
+                text="In Player laden" if _is_de() else "Load into player",
+                command=_load_into_player,
+            ).grid(row=0, column=1, padx=(0, 6))
+            ctk.CTkButton(
+                bar,
+                text="Als .essound speichern" if _is_de() else "Save as .essound",
+                command=_save_essound,
+            ).grid(row=0, column=2)
+
+            try:
+                editor_inner.focus_set()
+            except Exception:
+                pass
+
+            _hide_menu()
+            return "break"
+
+        def _popup(event) -> str:
+            def _set_entry_state(handler, state_val) -> None:
+                try:
+                    end_idx = menu.index("end")
+                    if end_idx is None:
+                        return
+                    target_cmd = str(handler)
+                    for idx in range(end_idx + 1):
+                        if menu.entrytype(idx) == "command" and menu.entrycget(idx, "command") == target_cmd:
+                            menu.entryconfigure(idx, state=state_val)
+                            return
+                except Exception:
+                    pass
+
+            _hide_menu()
+            textbox.focus_set()
+            has_sel = _has_selection()
+            sel_state = "normal" if has_sel else "disabled"
+            undo_state = "normal" if _can_undo() else "disabled"
+            try:
+                is_de = self._is_de_lang()
+                label_map = {
+                    str(_undo): "Rückgängig" if is_de else "Undo",
+                    str(_cut): "Ausschneiden" if is_de else "Cut",
+                    str(_copy): "Kopieren" if is_de else "Copy",
+                    str(_paste): "Einfügen" if is_de else "Paste",
+                    str(_delete): "Löschen" if is_de else "Delete",
+                    str(_open_in_new_editor_window): "In neues Editor-Fenster einfügen" if is_de else "Paste into new editor window",
+                }
+                end_idx = menu.index("end")
+                if end_idx is not None:
+                    for idx in range(end_idx + 1):
+                        cmd = menu.entrycget(idx, "command")
+                        if cmd in label_map:
+                            menu.entryconfigure(idx, label=label_map[cmd])
+            except Exception:
+                pass
+            _set_entry_state(_cut, sel_state)
+            _set_entry_state(_copy, sel_state)
+            _set_entry_state(_delete, sel_state)
+
+            menu.tk_popup(event.x_root, event.y_root)
+
+            for target, seq, cb in (
+                (toplevel, "<Button-1>", _on_outside_click),
+                (toplevel, "<Button-3>", _on_outside_click),
+                (toplevel, "<Escape>", _hide_menu),
+                (menu, "<FocusOut>", _hide_menu),
+            ):
+                try:
+                    funcid = target.bind(seq, cb, add="+")
+                    dismiss_bindings.append((target, seq, funcid))
+                except Exception:
+                    pass
+            return "break"
+
+        menu.add_command(label="Rückgängig" if self._is_de_lang() else "Undo" if self._is_de_lang() else "Undo", command=_undo)
+        menu.add_separator()
+        menu.add_command(label="Ausschneiden" if self._is_de_lang() else "Cut" if self._is_de_lang() else "Cut", command=_cut)
+        menu.add_command(label="Kopieren" if self._is_de_lang() else "Copy" if self._is_de_lang() else "Copy", command=_copy)
+        menu.add_command(label="Einfügen" if self._is_de_lang() else "Paste" if self._is_de_lang() else "Paste", command=_paste)
+        menu.add_command(
+            label="In neues Editor-Fenster einfügen" if self._is_de_lang() else "Paste into new editor window",
+            command=_open_in_new_editor_window,
+        )
+        menu.add_separator()
+        menu.add_command(label="Löschen" if self._is_de_lang() else "Delete" if self._is_de_lang() else "Delete", command=_delete)
+
+        for seq in ("<Button-3>", "<Button-2>"):
+            for target in (textbox, widget):
+                try:
+                    target.bind(seq, _popup, add="+")
+                except Exception:
+                    pass
     def _highlight_selected(self):
         for i, btn in enumerate(self._track_buttons):
             btn.configure(fg_color=("#1f6aa5", "#1f6aa5") if i == self._selected_idx else ("gray75", "gray25"))
@@ -2883,6 +3280,10 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         sexp_str = format_sexp_session(sess)
         self.raw_textbox.delete("1.0", "end")
         self.raw_textbox.insert("1.0", sexp_str)
+        try:
+            getattr(self.raw_textbox, "_textbox", self.raw_textbox).edit_reset()
+        except Exception:
+            pass
         self.lbl_err.configure(text="")
 
     @staticmethod
@@ -3923,6 +4324,12 @@ class EStimPlayerApp(ctk.CTk):
             cur_idx = max(0, min(cur_idx, len(cur_session.tracks) - 1))
         else:
             cur_idx = 0
+        if hasattr(self, "on_stop_click") and not getattr(self, "_stopping_for_editor", False):
+            self._stopping_for_editor = True
+            try:
+                self.on_stop_click(reset_track=False)
+            finally:
+                self._stopping_for_editor = False
         self._session_creator_dialog = SessionCreatorDialog(self, base_session=cur_session, initial_track_idx=cur_idx)
 
     def _bind_track_button_events(self, btn: ctk.CTkButton, idx: int):
@@ -4783,6 +5190,12 @@ class EStimPlayerApp(ctk.CTk):
         self.lbl_status.configure(text=msg)
 
     def on_open_file(self):
+        if hasattr(self, "on_stop_click") and not getattr(self, "_stopping_for_open_dialog", False):
+            self._stopping_for_open_dialog = True
+            try:
+                self.on_stop_click(reset_track=False)
+            finally:
+                self._stopping_for_open_dialog = False
         start_dir = self.last_dir if os.path.isdir(self.last_dir) else os.path.expanduser("~")
         filepath = filedialog.askopenfilename(
             parent=self,
@@ -5192,7 +5605,6 @@ class EStimPlayerApp(ctk.CTk):
                                 self.lbl_status.configure(text=self._t("status_session_finished")),
                             ),
                         )
-                        break
 
                     sess_meter_scale = _to_float(
                         getattr(session, "meter_scale", DEFAULT_AUDIO_METER_SCALE), DEFAULT_AUDIO_METER_SCALE
