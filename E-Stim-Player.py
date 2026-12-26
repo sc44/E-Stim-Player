@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from tkinter import filedialog
 from typing import Any, List, Optional
+import copy
 
 import customtkinter as ctk
 import numpy as np
@@ -26,7 +27,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "2.3"
+APP_VERSION = "2.5"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -62,11 +63,12 @@ SMRTSTM2_METER_SCALE = 1.99
 SMRTSTM4_METER_SCALE = 1.99
 JSON_METER_SCALE = 1.99
 DEFAULT_AUDIO_METER_SCALE = 0.67
+FLAC_LOOP_FADE_SEC: float = 0.025
 AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
-        "app_title": "E-Stim Player 2.3",
+        "app_title": "E-Stim Player 2.5",
         "menu_file": "File",
         "menu_open_session": "Open Session...",
         "menu_create_session": "Create / Edit Session...",
@@ -160,6 +162,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "settings_track_start_double": "Double Click",
         "settings_track_start_single": "Single Click",
         "settings_gate_allass2_smrtstim4": "Gate TOn=0.1 / TOff=0 (.essound, .allass2, smrtstim4):",
+        "settings_flac_loop_fade": "FLAC-Loop-Fade (ms):",
+        "settings_flac_loop_fade": "FLAC Loop Fade (ms):",
         "settings_file_info": "File: {path}",
         "settings_btn_current_size": "Current Size",
         "settings_btn_save": "Save",
@@ -202,7 +206,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Please enter a session name.",
     },
     "de": {
-        "app_title": "E-Stim Player 2.3",
+        "app_title": "E-Stim Player 2.5",
         "menu_file": "Datei",
         "menu_open_session": "Session öffnen...",
         "menu_create_session": "Session erstellen / bearbeiten...",
@@ -629,7 +633,12 @@ def load_settings(
     }
     path = get_settings_path()
     if not os.path.exists(path):
-        return fallback
+        _ret = fallback
+        if isinstance(_ret, dict):
+            _fade = _ret.get("flac_loop_fade_sec")
+            _fade_sec = set_flac_loop_fade_sec(FLAC_LOOP_FADE_SEC if _fade is None else _fade)
+            _ret["flac_loop_fade_sec"] = _fade_sec
+        return _ret
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -665,7 +674,9 @@ def load_settings(
         start_on_double_click = parse_bool(data.get("start_on_double_click"), double_click_def)
         gate_allass2_smrtstim4 = parse_bool(data.get("gate_allass2_smrtstim4"), False)
         icon_path = str(data.get("icon_path") or icon_def).strip()
-        return {
+        raw_fade = data.get("flac_loop_fade_sec", FLAC_LOOP_FADE_SEC)
+        flac_loop_fade_sec = set_flac_loop_fade_sec(FLAC_LOOP_FADE_SEC if raw_fade is None else raw_fade)
+        _ret = {
             "window_width": w,
             "window_height": h,
             "last_dir": last_dir,
@@ -683,11 +694,35 @@ def load_settings(
             "start_on_double_click": start_on_double_click,
             "gate_allass2_smrtstim4": gate_allass2_smrtstim4,
             "icon_path": icon_path,
+            "flac_loop_fade_sec": flac_loop_fade_sec,
         }
+        if isinstance(_ret, dict):
+            _fade = _ret.get("flac_loop_fade_sec")
+            _fade_sec = set_flac_loop_fade_sec(FLAC_LOOP_FADE_SEC if _fade is None else _fade)
+            _ret["flac_loop_fade_sec"] = _fade_sec
+        return _ret
     except Exception:
-        return fallback
+        _ret = fallback
+        if isinstance(_ret, dict):
+            _fade = _ret.get("flac_loop_fade_sec")
+            _fade_sec = set_flac_loop_fade_sec(FLAC_LOOP_FADE_SEC if _fade is None else _fade)
+            _ret["flac_loop_fade_sec"] = _fade_sec
+        return _ret
 
 
+
+def set_flac_loop_fade_sec(value: object) -> float:
+    global FLAC_LOOP_FADE_SEC
+    to_float_fn = globals().get("_to_float")
+    if callable(to_float_fn):
+        val = max(0.0, min(1.0, to_float_fn(value, 0.025)))
+    else:
+        try:
+            val = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            val = 0.025
+    FLAC_LOOP_FADE_SEC = val
+    return val
 def save_settings(
     width: int,
     height: int,
@@ -743,6 +778,7 @@ def save_settings(
         "gate_allass2_smrtstim4": bool(gate_allass2_smrtstim4),
         "icon_path": str(icon_path or "").strip(),
     }
+    payload["flac_loop_fade_sec"] = set_flac_loop_fade_sec(FLAC_LOOP_FADE_SEC)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)
     return path
@@ -853,9 +889,7 @@ def format_sexp_session(session: SessionConfig) -> str:
             toff_val = _to_float(st.t_off, 0.0) if st.t_off is not None else 0.0
             if st.t_on is not None and ton_val > 0.0:
                 lines.append(f"  :t_on {_fmt_num(ton_val)}")
-                if st.t_off is not None:
-                    lines.append(f"  :t_off {_fmt_num(toff_val)}")
-            elif st.t_off is not None and toff_val > 0.0:
+            if st.t_off is not None and (toff_val > 0.0 or (st.t_on is not None and ton_val > 0.0)):
                 lines.append(f"  :t_off {_fmt_num(toff_val)}")
             if abs(_to_float(st.t_att, 0.0)) > 1e-9:
                 lines.append(f"  :t_att {_fmt_num(_to_float(st.t_att, 0.0))}")
@@ -1605,19 +1639,49 @@ class AudioFileClip:
         right = np.interp(new_idx, old_idx, stereo_chunk[:, 1]).astype(np.float32)
         return np.column_stack((left, right))
 
-    def read_block(self, frames: int, master_vol: float) -> tuple[np.ndarray, np.ndarray]:
-        safe_frames = max(1, _to_int(frames, 1))
-        safe_vol = _to_float(master_vol, 0.7)
+    def _read_resampled_slice(self, target_frames: int) -> np.ndarray:
+        if target_frames <= 0:
+            return np.zeros((0, 2), dtype=np.float32)
         if self.source_sample_rate == self.target_sample_rate:
-            src_to_read = safe_frames
+            src_to_read = target_frames
         else:
-            src_to_read = max(1, int(np.ceil(safe_frames * self.source_sample_rate / max(1, self.target_sample_rate))))
-
+            src_to_read = max(
+                1,
+                int(np.ceil(target_frames * self.source_sample_rate / max(1, self.target_sample_rate))),
+            )
         raw_chunk = self._file.read(src_to_read, dtype="float32", always_2d=True)
         self._source_cursor = min(self.total_source_frames, int(self._file.tell()))
-
         stereo_chunk = self._to_stereo(raw_chunk)
-        resampled = self._resample_block(stereo_chunk, safe_frames)
+        return self._resample_block(stereo_chunk, target_frames)
+
+    def read_block(self, frames: int, master_vol: float, loop_track: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        safe_frames = max(1, _to_int(frames, 1))
+        safe_vol = _to_float(master_vol, 0.7)
+
+        resampled = self._read_resampled_slice(safe_frames)
+        wrapped = False
+
+        if len(resampled) < safe_frames and loop_track and self.total_source_frames > 0:
+            missing = safe_frames - len(resampled)
+            tail = resampled.copy()
+            self._file.seek(0)
+            self._source_cursor = 0
+            head = self._read_resampled_slice(missing)
+            if len(tail) > 0 and len(head) > 0:
+                fade_sec = max(0.0, _to_float(globals().get("FLAC_LOOP_FADE_SEC", 0.025), 0.025))
+                if fade_sec > 0.0:
+                    fade_samples = max(1, int(round(fade_sec * self.target_sample_rate)))
+                    xfade = min(fade_samples, len(tail), len(head))
+                else:
+                    xfade = min(256, len(tail), len(head))
+                t = np.linspace(0.0, np.pi, xfade, dtype=np.float32)
+                fade_out = (0.5 * (1.0 + np.cos(t)))[:, None]
+                fade_in = (0.5 * (1.0 - np.cos(t)))[:, None]
+                tail[-xfade:] = tail[-xfade:] * fade_out + head[:xfade] * fade_in
+                resampled = np.vstack((tail, head[xfade:])) if len(head) > xfade else tail
+            else:
+                resampled = head if len(head) > 0 else tail
+            wrapped = True
 
         if len(resampled) < safe_frames:
             pad = np.zeros((safe_frames - len(resampled), 2), dtype=np.float32)
@@ -1625,6 +1689,7 @@ class AudioFileClip:
         else:
             raw_out = resampled[:safe_frames]
 
+        self._last_loop_wrapped = wrapped
         raw_out = _to_float32_stereo(raw_out, safe_frames)
         scaled_out = _to_float32_stereo(raw_out * safe_vol, safe_frames)
         return scaled_out, raw_out
@@ -2266,27 +2331,6 @@ class _ChannelEditorCard(ctk.CTkFrame):
         self._set_entry(self.entry_volc, _fmt_num(_to_float(st.vol_c, 0.0)))
         self._set_entry(self.entry_vol_ramp, _fmt_num(max(0.0, _to_float(st.vol_ramp_sec, 0.0))))
         eff_ton, eff_toff = st.t_on, st.t_off
-        if gate_enabled or eff_ton is None or eff_toff is None:
-            _hints = tuple(gate_hints) if gate_hints else ()
-            if not _hints:
-                _parent = getattr(self, "master", None)
-                while _parent is not None:
-                    _sess = getattr(_parent, "session", None)
-                    if _sess is not None:
-                        _hints = (
-                            getattr(_sess, "source_path", ""),
-                            getattr(_sess, "format_name", ""),
-                            getattr(_sess, "name", ""),
-                        )
-                        break
-                    _parent = getattr(_parent, "master", None)
-            _flag = bool(gate_enabled or globals().get("_ACTIVE_GATE_ALLASS2_SMRTSTIM4", False))
-            eff_ton, eff_toff = _resolve_allass2_smrtstim4_gate(
-                _flag,
-                st.t_on,
-                st.t_off,
-                *_hints,
-            )
         self._set_entry(self.entry_ton, _fmt_num(_to_float(eff_ton, 0.0)) if eff_ton is not None else "")
         self._set_entry(self.entry_toff, _fmt_num(_to_float(eff_toff, 0.0)) if eff_toff is not None else "")
         wave_k = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
@@ -2331,6 +2375,7 @@ class _ChannelEditorCard(ctk.CTkFrame):
             pam_act=bool(self.chk_pam.get()),
             pam_mf=_to_float(self.entry_pam_mf.get().strip(), 0.0),
             pam_md=_to_float(self.entry_pam_md.get().strip(), 0.0),
+            t_att=_to_float(self.entry_t_att.get().strip(), 0.0) if hasattr(self, "entry_t_att") else 0.0,
         )
 
 
@@ -2386,6 +2431,16 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         self.entry_creator = ctk.CTkEntry(meta_frame, width=160)
         self.entry_creator.insert(0, base_session.creator if (base_session and base_session.creator) else "SmartStim")
         self.entry_creator.grid(row=0, column=3, padx=(4, 10), pady=8, sticky="ew")
+
+        if not hasattr(self, "var_raw_default_gate"):
+            self.var_raw_default_gate = ctk.BooleanVar(value=False)
+        self.switch_editor_gate_top = ctk.CTkSwitch(
+            meta_frame,
+            text="Gate 0.1 / 0.0 (ohne t_on/t_off)" if self.lang == "de" else "Gate 0.1 / 0.0 (no t_on/t_off)",
+            variable=self.var_raw_default_gate,
+            command=self._on_toggle_raw_default_gate,
+        )
+        self.switch_editor_gate_top.grid(row=0, column=4, padx=(6, 12), pady=8, sticky="w")
 
         self.tab_form_label = "Formular" if self.lang == "de" else "Form"
         self.tab_raw_label = "Raw S-Expression"
@@ -2497,10 +2552,12 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         ctk.CTkButton(footer, text=self._t("creator_apply_only"), command=self._apply_to_player).grid(
             row=0, column=1, padx=6, pady=8
         )
+
         ctk.CTkButton(footer, text=self._t("creator_save_load"), command=self._save_and_load).grid(
             row=0, column=2, padx=(6, 10), pady=8
         )
 
+        self._strip_default_gate_from_tracks(self._tracks)
         self._rebuild_track_list()
         start_idx = 0
         if self._tracks:
@@ -2627,14 +2684,67 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             return cloned
         return [self._default_track(0)]
 
+    @staticmethod
+    def _merge_preserved_subtrack_fields(old_st, new_st):
+        if old_st is None or new_st is None:
+            return new_st
+        old_vars = vars(old_st) if hasattr(old_st, "__dict__") else {}
+        for k, v in old_vars.items():
+            if k.startswith("_") or k in ("index", "name", "duration", "subtracks"):
+                continue
+            if not hasattr(new_st, k):
+                setattr(new_st, k, v)
+        if hasattr(old_st, "t_att") and hasattr(new_st, "t_att"):
+            old_att = getattr(old_st, "t_att", 0.0)
+            new_att = getattr(new_st, "t_att", 0.0)
+            if (new_att is None or abs(float(new_att)) <= 1e-12) and old_att not in (None, 0, 0.0):
+                setattr(new_st, "t_att", old_att)
+        return new_st
     def _store_form_to_track(self, idx: int):
         if not (0 <= idx < len(self._tracks)):
             return
         tr = self._tracks[idx]
+        old_subs = list(getattr(tr, "subtracks", None) or [])
         tr.name = self.entry_track_name.get().strip() or f"Track-{idx}"
         tr.duration = max(0.05, _to_float(self.entry_track_time.get().strip(), 60.0))
         tr.index = _to_int(self.entry_track_num.get().strip(), idx)
-        tr.subtracks = [self.card_ch0.build_subtrack(0), self.card_ch1.build_subtrack(1)]
+        built = [self.card_ch0.build_subtrack(0), self.card_ch1.build_subtrack(1)]
+        merged = []
+        for i, st in enumerate(built):
+            old_st = old_subs[i] if i < len(old_subs) else None
+            merged.append(self._merge_preserved_subtrack_fields(old_st, st))
+        # --- GUARD STORE (0.2, 0.2) ---
+        import math as _math
+        for _i, _st in enumerate(built):
+            _ton = getattr(_st, "t_on", None)
+            _toff = getattr(_st, "t_off", None)
+            try:
+                _is_02 = _math.isclose(float(_ton), 0.2, abs_tol=1e-6) and _math.isclose(float(_toff), 0.2, abs_tol=1e-6)
+            except (TypeError, ValueError):
+                _is_02 = False
+            if _is_02 and _i < len(old_subs):
+                _old = old_subs[_i]
+                setattr(_st, "t_on", getattr(_old, "t_on", None))
+                setattr(_st, "t_off", getattr(_old, "t_off", None))
+        tr.subtracks = merged
+
+    @staticmethod
+    def _strip_default_gate_from_tracks(tracks) -> None:
+        def _is_close(val, target, tol=1e-9):
+            if val is None or isinstance(val, bool):
+                return False
+            try:
+                return abs(float(val) - target) <= tol
+            except (TypeError, ValueError):
+                return False
+
+        for tr in tracks or []:
+            for st in getattr(tr, "subtracks", None) or []:
+                ton = getattr(st, "t_on", None)
+                toff = getattr(st, "t_off", None)
+                if _is_close(ton, 0.1) and _is_close(toff, 0.0):
+                    setattr(st, "t_on", None)
+                    setattr(st, "t_off", None)
 
     def _load_track_to_form(self, idx: int):
         if not (0 <= idx < len(self._tracks)):
@@ -2646,7 +2756,8 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         self.entry_track_time.delete(0, "end")
         self.entry_track_time.insert(0, _fmt_num(tr.duration))
         self.entry_track_num.delete(0, "end")
-        self.entry_track_num.insert(0, str(tr.index))
+        display_num = tr.index if getattr(tr, "index", 0) and tr.index > 0 else (idx + 1)
+        self.entry_track_num.insert(0, str(display_num))
         subs = (
             tr.subtracks
             if len(tr.subtracks) >= 2
@@ -2660,6 +2771,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             getattr(self, "gate_allass2_smrtstim4", False)
             or getattr(getattr(self, "master", None), "gate_allass2_smrtstim4", False)
             or globals().get("_ACTIVE_GATE_ALLASS2_SMRTSTIM4", False)
+            or (getattr(self, "var_raw_default_gate", None) and self.var_raw_default_gate.get())
         )
         _gate_hints = (
             getattr(_editor_sess, "source_path", ""),
@@ -3117,7 +3229,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         for i, tr in enumerate(self._tracks):
             btn = ctk.CTkButton(
                 self.track_scroll,
-                text=f"{i:02d} | {tr.name} ({_fmt_num(tr.duration)}s)",
+                text=f"{i + 1:02d} | {tr.name} ({_fmt_num(tr.duration)}s)",
                 anchor="w",
                 fg_color=("gray75", "gray25"),
                 command=lambda idx=i: self._select_track(idx),
@@ -3251,6 +3363,92 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             meter_scale=ALASS2_METER_SCALE,
         )
 
+
+    def _apply_editor_default_gate(self, sess, enabled: bool, default_ton: float = 0.1, default_toff: float = 0.0):
+        if not enabled or sess is None:
+            return sess
+        try:
+            out = copy.deepcopy(sess)
+        except Exception:
+            out = sess
+
+        def _is_missing_or_zero(val) -> bool:
+            if val is None:
+                return True
+            s = str(val).strip().lower()
+            if s in ("", "none", "null", "nan"):
+                return True
+            try:
+                return float(s.replace(",", ".")) <= 0.0
+            except Exception:
+                return False
+
+        tracks = getattr(out, "tracks", None)
+        if tracks is None and isinstance(out, dict):
+            tracks = out.get("tracks", [])
+
+        for tr in tracks or []:
+            subtracks = getattr(tr, "subtracks", None)
+            if subtracks is None and isinstance(tr, dict):
+                subtracks = tr.get("subtracks", [])
+            for st in subtracks or []:
+                if isinstance(st, dict):
+                    if _is_missing_or_zero(st.get("t_on", None)):
+                        st["t_on"] = float(default_ton)
+                    if _is_missing_or_zero(st.get("t_off", None)):
+                        st["t_off"] = float(default_toff)
+                else:
+                    if _is_missing_or_zero(getattr(st, "t_on", None)):
+                        setattr(st, "t_on", float(default_ton))
+                    if _is_missing_or_zero(getattr(st, "t_off", None)):
+                        setattr(st, "t_off", float(default_toff))
+        return out
+
+    def _capture_scroll_state(self):
+        state = {}
+        raw_tb = getattr(self, "raw_textbox", None)
+        if raw_tb is not None:
+            try:
+                state["raw"] = float(raw_tb.yview()[0])
+            except Exception:
+                pass
+        for attr in ("track_scroll", "form_scroll", "editor_scroll", "form_scrollable"):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                canvas = getattr(widget, "_parent_canvas", None) or getattr(widget, "canvas", None)
+                if canvas is not None:
+                    try:
+                        state[attr] = float(canvas.yview()[0])
+                    except Exception:
+                        pass
+        return state
+
+    def _restore_scroll_state(self, state: dict):
+        if not state:
+            return
+        def _apply():
+            raw_tb = getattr(self, "raw_textbox", None)
+            if raw_tb is not None and "raw" in state:
+                try:
+                    raw_tb.yview_moveto(state["raw"])
+                except Exception:
+                    pass
+            for attr, frac in state.items():
+                if attr == "raw":
+                    continue
+                widget = getattr(self, attr, None)
+                canvas = getattr(widget, "_parent_canvas", None) or getattr(widget, "canvas", None)
+                if canvas is not None:
+                    try:
+                        canvas.yview_moveto(frac)
+                    except Exception:
+                        pass
+        after_fn = getattr(self, "after_idle", None)
+        if callable(after_fn):
+            after_fn(_apply)
+        else:
+            _apply()
+
     def _sync_form_to_raw(self):
         sess = self._collect_form_session()
         if sess is None:
@@ -3270,14 +3468,10 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                     getattr(tr, "audio_path", ""),
                     getattr(tr, "name", ""),
                 )
-                _gate_ton, _gate_toff = _resolve_allass2_smrtstim4_gate(True, None, None, *_gate_hints)
-                if _gate_ton is not None or _gate_toff is not None:
-                    for st in tr.subtracks:
-                        if st.t_on is None or _to_float(st.t_on, 0.0) <= 0.0:
-                            st.t_on = _gate_ton if _gate_ton is not None else 0.1
-                        if st.t_off is None and _gate_toff is not None:
-                            st.t_off = _gate_toff
-        sexp_str = format_sexp_session(sess)
+        _raw_gate_on = bool(getattr(self, "var_raw_default_gate", None) and self.var_raw_default_gate.get())
+        _raw_sess = self._apply_editor_default_gate(sess, _raw_gate_on, 0.1, 0.0)
+        sexp_str = format_sexp_session(_raw_sess)
+        _raw_scroll_state = self._capture_scroll_state()
         self.raw_textbox.delete("1.0", "end")
         self.raw_textbox.insert("1.0", sexp_str)
         try:
@@ -3285,15 +3479,15 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         except Exception:
             pass
         self.lbl_err.configure(text="")
+        self._restore_scroll_state(_raw_scroll_state)
 
     @staticmethod
     def _validate_sexp_brackets(raw_txt: str, is_de: bool) -> Optional[str]:
         in_str = False
         escape = False
-        stack: List[tuple[int, int]] = []
+        stack = []
         line = 1
         col = 0
-
         for ch in raw_txt:
             if ch == "\n":
                 line += 1
@@ -3316,29 +3510,102 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             elif ch == ")":
                 if not stack:
                     return (
-                        f"Überzählige schließende Klammer ')' in Zeile {line}, Spalte {col}."
+                        f"Unerwartete schließende Klammer ')' in Zeile {line}, Spalte {col}."
                         if is_de
-                        else f"Unmatched closing parenthesis ')' at line {line}, col {col}."
+                        else f"Unexpected closing parenthesis ')' at line {line}, column {col}."
                     )
                 stack.pop()
-
         if in_str:
             return (
-                "Nicht geschlossener Textstring '\"' im S-Expression-Code."
+                "Nicht geschlossene Zeichenkette ('\"') in der S-Expression."
                 if is_de
-                else "Unterminated string literal '\"' in S-expression."
+                else "Unterminated string literal ('\"') in S-expression."
             )
         if stack:
-            l_open, c_open = stack[-1]
+            l0, c0 = stack[-1]
             return (
-                f"Offene Klammer '(' in Zeile {l_open}, Spalte {c_open} wird nicht geschlossen."
+                f"Nicht geschlossene Klammer '(' ab Zeile {l0}, Spalte {c0}."
                 if is_de
-                else f"Unclosed opening parenthesis '(' at line {l_open}, col {c_open}."
+                else f"Unclosed parenthesis '(' opened at line {l0}, column {c0}."
             )
         return None
 
-    @staticmethod
-    def _parse_strict_number(val: Any, key_name: str, is_de: bool) -> float:
+    def _on_toggle_raw_default_gate(self):
+        enabled = bool(getattr(self, "var_raw_default_gate", None) and self.var_raw_default_gate.get())
+        _toggle_scroll_state = self._capture_scroll_state()
+        tracks = getattr(self, "_tracks", None) or []
+
+        if enabled:
+            snap = {}
+            for ti, tr in enumerate(tracks):
+                subs = getattr(tr, "subtracks", None) or []
+                for si, st in enumerate(subs):
+                    prev_on = getattr(st, "t_on", None)
+                    prev_off = getattr(st, "t_off", None)
+                    snap[(ti, si)] = (prev_on, prev_off)
+                    if prev_on is None or str(prev_on).strip() == "":
+                        setattr(st, "t_on", 0.1)
+                    if prev_off is None or str(prev_off).strip() == "":
+                        setattr(st, "t_off", 0.0)
+            self._gate_prev_snapshot = snap
+        else:
+            snap = getattr(self, "_gate_prev_snapshot", None)
+            for ti, tr in enumerate(tracks):
+                subs = getattr(tr, "subtracks", None) or []
+                for si, st in enumerate(subs):
+                    if isinstance(snap, dict) and (ti, si) in snap:
+                        prev_on, prev_off = snap[(ti, si)]
+                        setattr(st, "t_on", prev_on)
+                        setattr(st, "t_off", prev_off)
+                    else:
+                        if getattr(st, "t_on", None) == 0.1:
+                            setattr(st, "t_on", None)
+                        if getattr(st, "t_off", None) == 0.0:
+                            setattr(st, "t_off", None)
+            self._gate_prev_snapshot = None
+
+
+        t_idx = getattr(self, "_selected_idx", None)
+        if t_idx is None:
+            t_idx = getattr(self, "current_track_idx", 0) or 0
+        if 0 <= t_idx < len(tracks):
+            subs = getattr(tracks[t_idx], "subtracks", None) or []
+            for ch_idx, card_name in enumerate(("card_ch0", "card_ch1")):
+                card = getattr(self, card_name, None)
+                if card is not None and ch_idx < len(subs) and hasattr(card, "load_subtrack"):
+                    try:
+                        card.load_subtrack(subs[ch_idx], gate_enabled=enabled)
+                    except TypeError:
+                        try:
+                            card.load_subtrack(subs[ch_idx])
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
+        _sel = getattr(self, "_selected_idx", None)
+        _cur = getattr(self, "current_track_idx", None)
+        if 0 <= t_idx < len(tracks):
+            _subs = getattr(tracks[t_idx], "subtracks", None) or []
+            for _ch_idx, _card_name in enumerate(("card_ch0", "card_ch1")):
+                _card = getattr(self, _card_name, None)
+                if _card is not None and _ch_idx < len(_subs):
+                    _st = _subs[_ch_idx]
+                    _ton = getattr(_card, "entry_ton", None)
+                    _toff = getattr(_card, "entry_toff", None)
+                    try:
+                        _tv_on = _ton.get().strip() if _ton is not None else ""
+                        _tv_off = _toff.get().strip() if _toff is not None else ""
+                        if _tv_on == "0.2" and _tv_off == "0.2" and not (getattr(_st, "t_on", None) == 0.2 and getattr(_st, "t_off", None) == 0.2):
+                            _card.load_subtrack(_st, gate_enabled=enabled)
+                    except Exception:
+                        pass
+
+        if hasattr(self, "_sync_form_to_raw"):
+            self._sync_form_to_raw()
+        self._restore_scroll_state(_toggle_scroll_state)
+
+    def _parse_strict_number(self, val: Any, key_name: str, is_de: bool) -> float:
         if isinstance(val, bool) or val is None:
             raise ValueError(f"Ungültiger Wert für {key_name}." if is_de else f"Invalid value for {key_name}.")
         s = str(val).strip().replace(",", ".")
@@ -3609,6 +3876,8 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         self.entry_creator.delete(0, "end")
         self.entry_creator.insert(0, sess.creator)
         self._tracks = sess.tracks
+        if hasattr(self, "_strip_default_gate_from_tracks"):
+            self._strip_default_gate_from_tracks(self._tracks)
         self._selected_idx = 0
         self._rebuild_track_list()
         self._load_track_to_form(0)
@@ -3851,16 +4120,37 @@ class SettingsDialog(ctk.CTkToplevel):
             self.switch_gate_allass2_smrtstim4.select()
         else:
             self.switch_gate_allass2_smrtstim4.deselect()
+        fade_init_ms = set_flac_loop_fade_sec(FLAC_LOOP_FADE_SEC) * 1000.0
+        ctk.CTkLabel(master=self, text=tr_text(self.lang, "settings_flac_loop_fade")).grid(
+            row=9, column=0, padx=(16, 8), pady=6, sticky="w"
+        )
+        fade_row = ctk.CTkFrame(master=self, fg_color="transparent")
+        fade_row.grid(row=9, column=1, padx=(8, 16), pady=6, sticky="ew")
+        self.lbl_flac_loop_fade_val = ctk.CTkLabel(
+            master=fade_row, text=f"{fade_init_ms:.0f} ms", width=68, anchor="e"
+        )
+        self.lbl_flac_loop_fade_val.pack(side="right", padx=(8, 0))
+        def _on_flac_loop_fade_slide(v):
+            ms = round(max(0.0, min(1000.0, float(v))) / 10.0) * 10.0
+            sec = set_flac_loop_fade_sec(ms / 1000.0)
+            self.lbl_flac_loop_fade_val.configure(text=f"{sec * 1000.0:.0f} ms")
+        self.slider_flac_loop_fade = ctk.CTkSlider(
+            master=fade_row, from_=0.0, to=1000.0, number_of_steps=100,
+            command=_on_flac_loop_fade_slide
+        )
+        self.slider_flac_loop_fade.set(fade_init_ms)
+        self.slider_flac_loop_fade.pack(side="left", fill="x", expand=True)
+
         self.lbl_info = ctk.CTkLabel(
             master=self,
             text=tr_text(self.lang, "settings_file_info", path=get_settings_path()),
             font=ctk.CTkFont(size=11),
             text_color="gray70",
         )
-        self.lbl_info.grid(row=9, column=0, columnspan=2, padx=16, pady=(6, 4), sticky="w")
+        self.lbl_info.grid(row=10, column=0, columnspan=2, padx=16, pady=(6, 4), sticky="w")
 
         btn_frame = ctk.CTkFrame(master=self, fg_color="transparent")
-        btn_frame.grid(row=10, column=0, columnspan=2, padx=16, pady=(10, 14), sticky="ew")
+        btn_frame.grid(row=11, column=0, columnspan=2, padx=16, pady=(10, 14), sticky="ew")
         btn_frame.grid_columnconfigure((0, 1), weight=1)
 
         ctk.CTkButton(
@@ -3913,6 +4203,8 @@ class SettingsDialog(ctk.CTkToplevel):
         last_dir = self.entry_last_dir.get().strip() or self.player_app.last_dir
         gate_flag = bool(self.switch_gate_allass2_smrtstim4.get()) if hasattr(self, "switch_gate_allass2_smrtstim4") else False
         icon_path = self.entry_icon_path.get().strip()
+        if hasattr(self, "slider_flac_loop_fade"):
+            set_flac_loop_fade_sec(float(self.slider_flac_loop_fade.get()) / 1000.0)
         self.player_app.apply_and_save_settings(
             w,
             h,
@@ -3993,6 +4285,9 @@ class EStimPlayerApp(ctk.CTk):
         ctk.set_default_color_theme("blue")
 
         loaded = load_settings(900, 620, 0.7, "off", None, 0, default_pan=0.0, default_language="en")
+        if isinstance(loaded, dict) and loaded.get("flac_loop_fade_sec") is not None:
+            set_flac_loop_fade_sec(loaded.get("flac_loop_fade_sec"))
+        self.flac_loop_fade_sec = set_flac_loop_fade_sec(FLAC_LOOP_FADE_SEC)
         win_w = loaded["window_width"]
         win_h = loaded["window_height"]
         self.creator_width = max(740, _to_int(loaded.get("creator_width", 860), 860))
@@ -4347,7 +4642,9 @@ class EStimPlayerApp(ctk.CTk):
             if btn.winfo_exists():
                 self._bind_track_button_events(btn, idx)
 
-    def _reset_track_scroll(self):
+    def _reset_track_scroll(self, preserve_if_selected: bool = False):
+        if preserve_if_selected and getattr(self, "_selected_idx", 0) > 0:
+            return
         """Scrolls the track list back to the top when loading a session."""
         def _do_reset():
             if not hasattr(self, "track_list_frame"):
@@ -4438,7 +4735,7 @@ class EStimPlayerApp(ctk.CTk):
             dur = max(0.05, _to_float(tr.duration, 0.05))
             btn = ctk.CTkButton(
                 master=self.track_list_frame,
-                text=f"{idx:02d} | {tr.name} ({dur:.1f}s)",
+                text=f"{idx + 1:02d} | {tr.name} ({dur:.1f}s)",
                 anchor="w",
                 fg_color=("gray75", "gray25"),
             )
@@ -4447,7 +4744,7 @@ class EStimPlayerApp(ctk.CTk):
             self.track_buttons.append(btn)
 
         self._highlight_track(target_idx, scroll_into_view=False)
-        self._reset_track_scroll()
+        self._reset_track_scroll(preserve_if_selected=True)
         self._update_details(target_idx)
         self._set_seek_ui(0.0)
         self._refresh_session_progress_from_state()
@@ -4754,7 +5051,7 @@ class EStimPlayerApp(ctk.CTk):
             abs_target,
             vol,
             pan,
-            label=f"Track {t_idx:02d}: {track.name}",
+            label=f"Track {t_idx + 1:02d}: {track.name}",
             export_gain=export_gain,
             export_pct=export_pct,
         )
@@ -5275,7 +5572,7 @@ class EStimPlayerApp(ctk.CTk):
 
         for idx, tr in enumerate(session.tracks):
             dur = max(0.05, _to_float(tr.duration, 0.05))
-            label = f"{idx:02d} | {tr.name} ({dur:.1f}s)"
+            label = f"{idx + 1:02d} | {tr.name} ({dur:.1f}s)"
             btn = ctk.CTkButton(
                 master=self.track_list_frame,
                 text=label,
@@ -5287,7 +5584,7 @@ class EStimPlayerApp(ctk.CTk):
             self.track_buttons.append(btn)
 
         self._highlight_track(target_idx, scroll_into_view=False)
-        self._reset_track_scroll()
+        self._reset_track_scroll(preserve_if_selected=True)
         self._update_details(target_idx)
         self._set_seek_ui(0.0)
         self._refresh_session_progress_from_state()
@@ -5648,9 +5945,12 @@ class EStimPlayerApp(ctk.CTk):
                             self._gapless_transition = False
 
                     if active_clip is not None:
-                        rem_frames = max(0, int(round((track_dur - cur_elapsed) * sr)))
-                        read_frames = min(bs, max(1, rem_frames))
-                        scaled_audio, raw_audio = active_clip.read_block(read_frames, vol)
+                        if loop_mode == "track":
+                            read_frames = bs
+                        else:
+                            rem_frames = max(0, int(round((track_dur - cur_elapsed) * sr)))
+                            read_frames = min(bs, max(1, rem_frames))
+                        scaled_audio, raw_audio = active_clip.read_block(read_frames, vol, loop_track=(loop_mode == "track"))
                         stereo_scaled = _apply_pan_stereo(_to_float32_stereo(scaled_audio, read_frames), pan)
                         stereo_raw = _apply_pan_stereo(_to_float32_stereo(raw_audio, read_frames), pan)
                         if pending_fade_in:
@@ -5662,7 +5962,8 @@ class EStimPlayerApp(ctk.CTk):
                         meter_scale = active_clip.meter_scale
                         left_lvl = float(np.max(np.abs(stereo_raw[:, 0]))) * meter_scale
                         right_lvl = float(np.max(np.abs(stereo_raw[:, 1]))) * meter_scale
-                        finished_now = active_clip.cursor >= active_clip.total_frames
+                        wrapped_now = bool(getattr(active_clip, "_last_loop_wrapped", False))
+                        finished_now = (not wrapped_now) and (active_clip.cursor >= active_clip.total_frames)
 
                         track_finished = False
                         next_elapsed = cur_elapsed + (len(stereo_scaled) / sr)
@@ -5676,7 +5977,7 @@ class EStimPlayerApp(ctk.CTk):
                                 l_flac_pct = max(0.0, min(100.0, left_lvl * 100.0))
                                 r_flac_pct = max(0.0, min(100.0, right_lvl * 100.0))
                                 self._latest_lr_vol_pct = (l_flac_pct, r_flac_pct)
-                            if finished_now or next_elapsed >= track_dur:
+                            if finished_now or (next_elapsed >= track_dur and not (loop_mode == "track" and wrapped_now)):
                                 track_finished = True
                                 if loop_mode == "track":
                                     self.track_elapsed = 0.0
@@ -5692,7 +5993,9 @@ class EStimPlayerApp(ctk.CTk):
 
                         if track_finished:
                             if loop_mode == "track":
-                                active_clip.seek_to(0.0)
+                                if not getattr(active_clip, "_last_loop_wrapped", False):
+                                    active_clip.seek_to(0.0)
+                                active_clip._last_loop_wrapped = False
                                 elapsed = 0.0
                             else:
                                 _close_clip()
