@@ -14,6 +14,27 @@ from typing import Any, List, Optional
 import copy
 
 import customtkinter as ctk
+# --- CTK6_CORNER_FIX ---
+try:
+    from customtkinter.windows.widgets.core_rendering import DrawEngine as _CTkDrawEngine
+    if hasattr(_CTkDrawEngine, 'preferred_drawing_method'):
+        _CTkDrawEngine.preferred_drawing_method = 'circle_shapes'
+    _orig_draw_rrect = _CTkDrawEngine.draw_rounded_rect_with_border
+    def _ctk6_draw_rrect(self, width, height, corner_radius, border_width, overwrite_preferred_drawing_method=None):
+        if getattr(self, 'preferred_drawing_method', None) != 'circle_shapes':
+            self.preferred_drawing_method = 'circle_shapes'
+        if height <= 12:
+            return _orig_draw_rrect(self, width, height, corner_radius, border_width, overwrite_preferred_drawing_method)
+        if overwrite_preferred_drawing_method in ('font_shapes', 'polygon_shapes', None):
+            overwrite_preferred_drawing_method = 'circle_shapes'
+        return _orig_draw_rrect(self, width, height, corner_radius, border_width, overwrite_preferred_drawing_method)
+    _CTkDrawEngine.draw_rounded_rect_with_border = _ctk6_draw_rrect
+except Exception as _e:
+    print('[WARN] CTK6_CORNER_FIX:', _e)
+
+# --- CTK6_POLYGON_CORNER_FIX ---
+
+    pass
 import numpy as np
 import sounddevice as sd
 
@@ -27,7 +48,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "2.5"
+APP_VERSION = "2.7"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -53,7 +74,7 @@ WAVE_LABELS: dict[str, dict[str, str]] = {
 }
 
 DEFAULT_SAMPLE_RATE = 44100
-BLOCKSIZE = 2048
+BLOCKSIZE = 4096
 FLAC_METER_SCALE = 0.67
 FLAC_VOL_METER_FACTOR = -1
 WAV_METER_SCALE = 0.67
@@ -68,7 +89,7 @@ AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
-        "app_title": "E-Stim Player 2.5",
+        "app_title": "E-Stim Player 2.7",
         "menu_file": "File",
         "menu_open_session": "Open Session...",
         "menu_create_session": "Create / Edit Session...",
@@ -206,7 +227,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Please enter a session name.",
     },
     "de": {
-        "app_title": "E-Stim Player 2.5",
+        "app_title": "E-Stim Player 2.7",
         "menu_file": "Datei",
         "menu_open_session": "Session öffnen...",
         "menu_create_session": "Session erstellen / bearbeiten...",
@@ -792,6 +813,7 @@ class SubtrackConfig:
     t_on: Optional[float] = None
     t_off: Optional[float] = None
     t_att: float = 0.0
+    sine_mix: float = 0.0
     wave_type: str = "sine"
     lfo_wave_type: str = "sine"
     bfm_act: bool = False
@@ -802,6 +824,17 @@ class SubtrackConfig:
     pam_md: float = 0.0
 
 
+def _parse_smrtstim4_sine_mix(pattern_type: Optional[str]) -> float:
+    if not pattern_type:
+        return 0.0
+    m = re.search(r"sinesquare\s*(\d+)", str(pattern_type), re.IGNORECASE)
+    if not m:
+        return 0.0
+    pct = int(m.group(1))
+    pct = max(0, min(90, int(round(pct / 10.0) * 10)))
+    return round(pct / 100.0, 2)
+
+
 @dataclass
 class TrackConfig:
     index: int
@@ -809,6 +842,13 @@ class TrackConfig:
     duration: float
     subtracks: List[SubtrackConfig] = field(default_factory=list)
     audio_path: Optional[str] = None
+
+
+def _mix_sine_square_signal(sine_sig, square_sig, sine_mix: float):
+    mix = max(0.0, min(0.9, float(sine_mix or 0.0)))
+    if mix <= 0.0:
+        return square_sig
+    return (mix * sine_sig) + ((1.0 - mix) * square_sig)
 
 
 def _resolve_allass2_smrtstim4_gate(gate_enabled: bool, t_on, t_off, *hints) -> tuple:
@@ -891,6 +931,9 @@ def format_sexp_session(session: SessionConfig) -> str:
                 lines.append(f"  :t_on {_fmt_num(ton_val)}")
             if st.t_off is not None and (toff_val > 0.0 or (st.t_on is not None and ton_val > 0.0)):
                 lines.append(f"  :t_off {_fmt_num(toff_val)}")
+            _sm_val = round(max(0.0, min(0.9, _to_float(getattr(st, "sine_mix", 0.0), 0.0))) * 10) / 10.0
+            if _sm_val > 0.0:
+                lines.append(f"  :sine_mix {_fmt_num(_sm_val)}")
             if abs(_to_float(st.t_att, 0.0)) > 1e-9:
                 lines.append(f"  :t_att {_fmt_num(_to_float(st.t_att, 0.0))}")
             if st.bfm_act:
@@ -1008,16 +1051,21 @@ def load_session_xml(filepath: str) -> SessionConfig:
                     wave_val = _normalize_wave_type(get_tag("Wave"), "sine")
                     lfo_wave_val = _normalize_wave_type(get_tag("LFOWave"), wave_val)
 
+                    # --- SMRTSTIM4_SINESQUARE_MIX_START ---
+                    _bf_pat = s_elem.find("BF_Pattern") if s_elem is not None else None
+                    _sine_mix = _parse_smrtstim4_sine_mix(_bf_pat.attrib.get("Type") if _bf_pat is not None else None)
+                    # --- SMRTSTIM4_SINESQUARE_MIX_END ---
                     subtracks.append(
                         SubtrackConfig(
                             index=s_idx,
                             bf=bf_val,
-                            vol=parse_german_float(get_tag("Vol"), 0.0),
+                            vol=(0.0 if get_tag("Vol") is None else max(0.0, min(1.0, ((lambda v: v / 100.0 if v > 1.0 else v)(parse_german_float(get_tag("Vol"), 0.0)))))),
                             vol_c=parse_german_float(get_tag("VolC"), 0.0),
                             vol_ramp_sec=max(0.0, parse_german_float(get_tag("VolRamp"), 0.0)),
                             t_on=ton_val,
                             t_off=toff_val,
                             t_att=parse_german_float(get_tag("TAtt"), 0.0),
+                            sine_mix=_sine_mix,
                             wave_type=wave_val,
                             lfo_wave_type=lfo_wave_val,
                             bfm_act=parse_bool(get_tag("BFM_Act"), False),
@@ -1219,6 +1267,7 @@ def load_sexp_session(filepath: str) -> SessionConfig:
                             t_on=ton_val,
                             t_off=toff_val,
                             t_att=_to_float(ch_plist.get(":t_att", 0.0), 0.0),
+                            sine_mix=max(0.0, min(0.9, _to_float(ch_plist.get(":sine_mix", ch_plist.get(":sine-mix", 0.0)), 0.0))),
                             wave_type=wave_val,
                             lfo_wave_type=lfo_wave_val,
                             bfm_act=parse_bool(ch_plist.get(":bfm_act", False), False),
@@ -1266,6 +1315,7 @@ def load_sexp_session(filepath: str) -> SessionConfig:
 
 
 def _subtrack_to_dict(st: SubtrackConfig) -> dict[str, Any]:
+    _sine_mix = round(max(0.0, min(0.9, _to_float(getattr(st, "sine_mix", 0.0), 0.0))) * 10) / 10.0
     return {
         "index": _to_int(st.index, 0),
         "bf": _to_float(st.bf, 0.0) if st.bf is not None else None,
@@ -1275,6 +1325,7 @@ def _subtrack_to_dict(st: SubtrackConfig) -> dict[str, Any]:
         "t_on": _to_float(st.t_on, 0.0) if st.t_on is not None else None,
         "t_off": _to_float(st.t_off, 0.0) if st.t_off is not None else None,
         "t_att": _to_float(st.t_att, 0.0),
+        "sine_mix": _sine_mix,
         "wave_type": _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine"),
         "lfo_wave_type": _normalize_wave_type(getattr(st, "lfo_wave_type", "sine"), "sine"),
         "bfm_act": bool(st.bfm_act),
@@ -1306,6 +1357,7 @@ def _subtrack_from_json_dict(raw_st: dict[str, Any], fallback_idx: int) -> Subtr
         t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
         t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
         t_att=_to_float(raw_st.get("t_att", raw_st.get("TAtt", 0.0)), 0.0),
+        sine_mix=max(0.0, min(0.9, _to_float(raw_st.get("sine_mix", 0.0), 0.0))),
         wave_type=wave_val,
         lfo_wave_type=lfo_val,
         bfm_act=parse_bool(raw_st.get("bfm_act", raw_st.get("BFM_Act", False)), False),
@@ -1444,6 +1496,14 @@ def load_json_session_or_track(filepath: str) -> SessionConfig:
     if tracks:
         channels = max(1, channels, max((len(t.subtracks) for t in tracks), default=0))
 
+    if str(filepath).lower().endswith(".smrtstm4"):
+        for tr in tracks:
+            for st in getattr(tr, "subtracks", []):
+                if getattr(st, "vol", None) is None or float(getattr(st, "vol", 0.0)) <= 0.0:
+                    st.vol = 0.5
+                if getattr(st, "bf", None) is None or float(getattr(st, "bf", 0.0)) <= 0.0:
+                    st.bf = 600.0
+
     return SessionConfig(
         name=sess_name,
         channels=max(1, channels),
@@ -1507,9 +1567,18 @@ def load_session_or_playlist(filepath: str) -> SessionConfig:
             if ext not in (".essound", ".alass2"):
                 sess.meter_scale = ALASS2_METER_SCALE
             return _tag_loaded_session(sess, "")
-    except Exception:
-        pass
-    return _tag_loaded_session(load_session_xml(filepath), "")
+    except Exception as exc:
+        print(f"[BRIGHT-AUDIT-ERR] {exc!r}")
+    _xml_sess = load_session_xml(filepath)
+    if ext == ".smrtstm4" or "smrtstm4" in os.path.basename(filepath).lower():
+        for tr in getattr(_xml_sess, "tracks", []):
+            for st in getattr(tr, "subtracks", []):
+                if getattr(st, "vol", None) is None or float(getattr(st, "vol", 0.0)) <= 0.0:
+                    st.vol = 0.5
+                if getattr(st, "bf", None) is None or float(getattr(st, "bf", 0.0)) <= 0.0:
+                    st.bf = 600.0
+        return _tag_loaded_session(_xml_sess, "smrtstim4")
+    return _tag_loaded_session(_xml_sess, "")
 
 
 def load_m3u_playlist(filepath: str) -> SessionConfig:
@@ -1788,6 +1857,7 @@ class SmartStimSynthesizer:
             vol_start_pct = st_vol * 100.0 if 0.0 < st_vol <= 1.0 else st_vol
             vol_start_pct = max(0.0, min(100.0, vol_start_pct))
 
+            st_sine_mix = max(0.0, min(0.9, _to_float(getattr(st, "sine_mix", 0.0), 0.0)))
             st_vol_c = _to_float(st.vol_c, 0.0)
             ramp_sec = max(0.0, _to_float(st.vol_ramp_sec, 0.0))
 
@@ -1844,7 +1914,16 @@ class SmartStimSynthesizer:
                 phase_incs = 2.0 * np.pi * mod_freq / self.sample_rate
                 phase_arr = self.phases[ch] + np.cumsum(phase_incs)
                 self.phases[ch] = float(np.mod(phase_arr[-1], 2.0 * np.pi))
-                carrier = _eval_waveform(wave_type, phase_arr)
+                _sine_mix = max(0.0, min(0.9, _to_float(getattr(st, "sine_mix", 0.0), 0.0)))
+                if _sine_mix > 0.0:
+                    _sine_sig = _eval_waveform("sine", phase_arr)
+                    _sq_sig = _eval_waveform("square", phase_arr)
+                    if "_mix_sine_square_signal" in globals():
+                        carrier = _mix_sine_square_signal(_sine_sig, _sq_sig, _sine_mix)
+                    else:
+                        carrier = (_sine_mix * _sine_sig) + ((1.0 - _sine_mix) * _sq_sig)
+                else:
+                    carrier = _eval_waveform(wave_type, phase_arr)
             else:
                 carrier = np.zeros(safe_frames, dtype=np.float64)
 
@@ -1866,6 +1945,8 @@ class SmartStimSynthesizer:
                 else:
                     carrier = carrier * pam_gain
 
+            att_env = _build_t_att_envelope(t_arr, getattr(st, "t_att", 0.0), t_on_sec=0.0)
+            gate = gate * att_env
             raw_signal = carrier * gate * vol_arr * 0.25
             raw_output[:, ch] = _to_float32_stereo(np.column_stack((raw_signal, raw_signal)), safe_frames)[:, 0]
 
@@ -2240,6 +2321,24 @@ class StereoVuMeter(ctk.CTkFrame):
         self.bar_right.configure(progress_color="#2ecc71")
 
 
+def _sine_mix_to_editor_label(sine_mix: float, lang: str = "de") -> str:
+    mix = max(0.0, min(0.9, _to_float(sine_mix, 0.0)))
+    pct = int(round(mix * 100 / 10.0) * 10)
+    if pct <= 0:
+        return "0% (Aus)" if lang != "en" else "0% (Off)"
+    return f"{pct}%Si / {100 - pct}%Sq"
+
+
+def _editor_label_to_sine_mix(label: str) -> float:
+    txt = (label or "").strip()
+    if not txt or txt.startswith("0%"):
+        return 0.0
+    digits = "".join(ch for ch in txt.split("%", 1)[0] if ch.isdigit())
+    if not digits:
+        return 0.0
+    return max(0.0, min(0.9, int(digits) / 100.0))
+
+
 class _ChannelEditorCard(ctk.CTkFrame):
     """Form card for configuring a single S-Expression channel (:CHANNEL 0 / 1)."""
 
@@ -2275,6 +2374,14 @@ class _ChannelEditorCard(ctk.CTkFrame):
         self.option_lfo_wave.set(_wave_key_to_display("sine", self.lang))
         self.option_lfo_wave.grid(row=4, column=3, padx=(4, 10), pady=3, sticky="ew")
 
+        self.lbl_sine_mix = ctk.CTkLabel(self, text=("Sine/Sq Mix:" if lang == "en" else "Sinus/Sq-Mix:"))
+        self.lbl_sine_mix.grid(row=4, column=4, padx=(10, 4), pady=4, sticky="w")
+        mix_values = [
+            _sine_mix_to_editor_label(i / 10.0, lang) for i in range(0, 10)
+        ]
+        self.combo_sine_mix = ctk.CTkComboBox(self, values=mix_values, width=150, state="readonly")
+        self.combo_sine_mix.set(mix_values[0])
+        self.combo_sine_mix.grid(row=4, column=5, padx=(0, 10), pady=4, sticky="ew")
         self.chk_bfm = ctk.CTkCheckBox(self, text=tr_text(lang, "creator_bfm_act"), command=self._sync_states)
         self.chk_bfm.grid(row=5, column=0, columnspan=2, padx=10, pady=4, sticky="w")
 
@@ -2326,8 +2433,8 @@ class _ChannelEditorCard(ctk.CTkFrame):
     def load_subtrack(self, st: SubtrackConfig, gate_enabled: bool = False, gate_hints=()):
         self._set_entry(self.entry_bf, _fmt_num(_to_float(st.bf, 280.0)) if st.bf is not None else "")
         raw_vol = _to_float(st.vol, 0.8)
-        vol_disp = raw_vol * 100.0 if 0.0 < raw_vol <= 1.0 else raw_vol
-        self._set_entry(self.entry_vol, _fmt_num(vol_disp))
+        vol_disp = raw_vol * 100.0 if (0.0 < raw_vol < 1.0 or raw_vol == 1.0) else raw_vol
+        self._set_entry(self.entry_vol, _fmt_num(max(0.0, min(100.0, vol_disp))))
         self._set_entry(self.entry_volc, _fmt_num(_to_float(st.vol_c, 0.0)))
         self._set_entry(self.entry_vol_ramp, _fmt_num(max(0.0, _to_float(st.vol_ramp_sec, 0.0))))
         eff_ton, eff_toff = st.t_on, st.t_off
@@ -2336,6 +2443,12 @@ class _ChannelEditorCard(ctk.CTkFrame):
         wave_k = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
         self.set_wave_key(wave_k)
         self.set_lfo_wave_key(_normalize_wave_type(getattr(st, "lfo_wave_type", wave_k), wave_k))
+        if hasattr(self, "combo_sine_mix") and callable(globals().get("_sine_mix_to_editor_label")):
+            try:
+                _mix_val = max(0.0, min(0.9, _to_float(getattr(st, "sine_mix", 0.0), 0.0)))
+                self.combo_sine_mix.set(_sine_mix_to_editor_label(_mix_val, self.lang))
+            except Exception:
+                pass
 
         if st.bfm_act:
             self.chk_bfm.select()
@@ -2367,6 +2480,7 @@ class _ChannelEditorCard(ctk.CTkFrame):
             vol_ramp_sec=max(0.0, _to_float(self.entry_vol_ramp.get().strip(), 0.0)),
             t_on=_to_float(ton_txt, 0.0) if ton_txt else None,
             t_off=_to_float(toff_txt, 0.0) if toff_txt else None,
+            sine_mix=(_editor_label_to_sine_mix(self.combo_sine_mix.get()) if hasattr(self, "combo_sine_mix") else 0.0),
             wave_type=self.get_wave_key(),
             lfo_wave_type=self.get_lfo_wave_key(),
             bfm_act=bool(self.chk_bfm.get()),
@@ -2447,6 +2561,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
 
         self.tabs = ctk.CTkTabview(self, command=self._on_tab_changed)
         self.tabs.grid(row=1, column=0, padx=14, pady=6, sticky="nsew")
+        self.after(50, lambda: _ctk6_sync_dark_panels(self))
         tab_form = self.tabs.add(self.tab_form_label)
         tab_raw = self.tabs.add(self.tab_raw_label)
         self._last_tab = self.tab_form_label
@@ -3826,6 +3941,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                                     t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
                                     t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
                                     t_att=_to_float(ch_plist.get(":t_att", 0.0), 0.0),
+                                    sine_mix=max(0.0, min(0.9, _to_float(ch_plist.get(":sine_mix", ch_plist.get(":sine-mix", 0.0)), 0.0))),
                                     wave_type=wave_val,
                                     lfo_wave_type=lfo_wave_val,
                                     bfm_act=parse_bool(ch_plist.get(":bfm_act", False), False),
@@ -4277,6 +4393,209 @@ class SettingsDialog(ctk.CTkToplevel):
         app.settings_height = max(440, int(h))
         if hasattr(app, "_persist_current_settings"):
             app._persist_current_settings()
+
+import os as _os
+
+
+
+
+
+# --- CTK6_PBAR_R0_PERM_START ---
+def _ctk6_apply_progressbar_r0(root_widget):
+    try:
+        stack = [root_widget]
+        while stack:
+            w = stack.pop()
+            try:
+                stack.extend(w.winfo_children())
+            except Exception:
+                pass
+            if w.__class__.__name__ == "CTkProgressBar":
+                try:
+                    w.configure(corner_radius=0)
+                    if hasattr(w, "_draw"):
+                        w._draw(no_color_updates=False)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+# --- CTK6_PBAR_R0_PERM_END ---
+
+
+# --- CTK6_SEGBTN_PERM_START ---
+def _ctk6_sync_segmented_buttons(root_widget):
+    try:
+        stack = [root_widget]
+        while stack:
+            w = stack.pop()
+            try:
+                stack.extend(w.winfo_children())
+            except Exception:
+                pass
+            if w.__class__.__name__ == "CTkSegmentedButton":
+                try:
+                    canvas = getattr(w, "_canvas", None)
+                    parent = w.master
+                    bg_hex = None
+                    for attr in ("_fg_color", "_bg_color"):
+                        val = getattr(parent, attr, None)
+                        if isinstance(val, (list, tuple)) and len(val) >= 2:
+                            val = val[1]
+                        if isinstance(val, str) and val.startswith("#"):
+                            bg_hex = val
+                            break
+                    if not bg_hex:
+                        bg_hex = "#2b2b2b"
+                    w.configure(fg_color=bg_hex)
+                    if canvas is not None:
+                        canvas.configure(bg=bg_hex)
+                    if hasattr(w, "_draw"):
+                        w._draw(no_color_updates=True)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+# --- CTK6_SEGBTN_PERM_END ---
+
+# --- CTK6_SEGBTN_DRAW_WRAP_START ---
+try:
+    import customtkinter as _ctk_draw_mod
+    _ctk6_orig_seg_draw = _ctk_draw_mod.CTkSegmentedButton._draw
+
+    def _ctk6_hide_seg_inner(widget):
+        canvas = getattr(widget, "_canvas", None)
+        if canvas is not None:
+            try:
+                canvas.configure(highlightthickness=0)
+                canvas.itemconfigure("inner_parts", state="hidden")
+            except Exception:
+                pass
+
+    def _ctk6_seg_draw_wrapped(self, *args, **kwargs):
+        res = _ctk6_orig_seg_draw(self, *args, **kwargs)
+        _ctk6_hide_seg_inner(self)
+        try:
+            self.after_idle(lambda w=self: _ctk6_hide_seg_inner(w))
+        except Exception:
+            pass
+        return res
+
+    if not getattr(_ctk_draw_mod.CTkSegmentedButton._draw, "_ctk6_wrapped", False):
+        _ctk6_seg_draw_wrapped._ctk6_wrapped = True
+        _ctk_draw_mod.CTkSegmentedButton._draw = _ctk6_seg_draw_wrapped
+except Exception:
+    pass
+# --- CTK6_SEGBTN_DRAW_WRAP_END ---
+
+# --- T_ATT_ENV_START ---
+def _build_t_att_envelope(t_arr, t_att_sec, t_on_sec=0.0):
+    """Kurzzeitige Attack-Hüllkurve (0..1) beim Gate-/Subtrack-Einsatz."""
+    import numpy as np
+    att = max(0.0, float(t_att_sec or 0.0))
+    arr = np.asarray(t_arr, dtype=np.float32)
+    if att <= 1e-6 or arr.size == 0:
+        return np.ones_like(arr, dtype=np.float32)
+    rel = arr - max(0.0, float(t_on_sec or 0.0))
+    env = np.clip(rel / att, 0.0, 1.0)
+    smooth = 0.5 - 0.5 * np.cos(np.pi * env)
+    smooth = np.where(rel <= 0.0, 0.0, smooth)
+    smooth = np.where(rel >= att, 1.0, smooth)
+    return smooth.astype(np.float32, copy=False)
+# --- T_ATT_ENV_END ---
+
+def _ctk6_sync_dark_panels(root_widget):
+    """Gleiche helle Canvas-/Segment-Flächen unter CTk 6.0.0 + circle_shapes an."""
+    try:
+        import customtkinter as ctk
+        if ctk.get_appearance_mode() != "Dark":
+            return
+        dark_bg = "#2b2b2b"
+        dark_panel = "#1f1f1f"
+        stack = [root_widget]
+        while stack:
+            w = stack.pop()
+            try:
+                stack.extend(w.winfo_children())
+            except Exception:
+                pass
+            cls_name = w.__class__.__name__
+            canvas = getattr(w, "_canvas", None) or getattr(w, "_parent_canvas", None)
+            if cls_name == "CTkTabview":
+                seg = getattr(w, "_segmented_button", None)
+                if seg is not None:
+                    for fn in (
+                        lambda: seg.configure(fg_color=dark_panel, bg_color="transparent"),
+                        lambda: getattr(seg, "_canvas", None).configure(bg=dark_panel, highlightthickness=0),
+                    ):
+                        try:
+                            fn()
+                        except Exception:
+                            pass
+                    btns = getattr(seg, "_buttons_dict", None) or {}
+                    for b in btns.values():
+                        try:
+                            b.configure(bg_color=dark_panel)
+                        except Exception:
+                            pass
+            elif cls_name == "CTkSegmentedButton":
+                try:
+                    w.configure(bg_color="transparent")
+                except Exception:
+                    pass
+                if canvas is not None:
+                    try:
+                        canvas.configure(bg=dark_panel, highlightthickness=0)
+                    except Exception:
+                        pass
+                btns = getattr(w, "_buttons_dict", None) or {}
+                for b in btns.values():
+                    try:
+                        b.configure(bg_color=dark_panel)
+                    except Exception:
+                        pass
+            elif cls_name == "CTkScrollableFrame":
+                parent_canvas = getattr(w, "_parent_canvas", None)
+                if parent_canvas is not None:
+                    try:
+                        parent_canvas.configure(bg=dark_bg, highlightthickness=0)
+                    except Exception:
+                        pass
+            elif cls_name == "CTkButton" and canvas is not None:
+                try:
+                    canvas.configure(highlightthickness=0)
+                    parent_bg = dark_bg
+                    try:
+                        p = w.master
+                        p_fg = p.cget("fg_color") if p is not None else None
+                        if isinstance(p_fg, (list, tuple)) and len(p_fg) > 1 and p_fg[1] != "transparent":
+                            parent_bg = p_fg[1]
+                        elif isinstance(p_fg, str) and p_fg not in ("", "transparent"):
+                            parent_bg = p_fg
+                    except Exception:
+                        pass
+                    if isinstance(parent_bg, str) and parent_bg.startswith("#"):
+                        canvas.configure(bg=parent_bg)
+                    try:
+                        w.configure(bg_color=parent_bg)
+                        if cls_name in ("CTkButton", "CTkProgressBar"):
+                            try:
+                                w.configure(border_color="#2b303a")
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                    lbl = getattr(w, "_text_label", None)
+                    if lbl is not None:
+                        fg = w.cget("fg_color")
+                        fg_col = fg[1] if isinstance(fg, (list, tuple)) and len(fg) > 1 else fg
+                        if fg_col in (None, "", "transparent"):
+                            fg_col = parent_bg
+                        lbl.configure(bg=fg_col, bd=0, highlightthickness=0)
+                except Exception:
+                    pass
+    except Exception as exc:
+        print(f"[BRIGHT-AUDIT-ERR] {exc!r}")
+
 
 class EStimPlayerApp(ctk.CTk):
     def __init__(self, initial_file: Optional[str] = None, sample_rate: int = DEFAULT_SAMPLE_RATE):
@@ -4766,6 +5085,8 @@ class EStimPlayerApp(ctk.CTk):
 
         self.loop_switch.configure(values=self._loop_display_values())
         self.loop_switch.set(self._loop_key_to_display(mode_key))
+        _ctk6_sync_dark_panels(self)
+        self.after(120, lambda: _ctk6_sync_dark_panels(self))
         self.track_list_frame.configure(label_text=self._t("tracks_label"))
         self._refresh_session_progress_from_state()
 
@@ -5414,6 +5735,9 @@ class EStimPlayerApp(ctk.CTk):
         self.lbl_status.grid(row=3, column=0, padx=12, pady=(0, 10), sticky="ew")
 
         self.track_buttons: List[ctk.CTkButton] = []
+        self.after(80, lambda: _ctk6_sync_dark_panels(self))
+        self.after(320, lambda: _ctk6_sync_segmented_buttons(self))
+        self.after(300, lambda: _ctk6_apply_progressbar_r0(self))
 
     def on_loop_change(self, mode_label: str):
         valid_key = self._loop_display_to_key(mode_label)
@@ -5630,9 +5954,18 @@ class EStimPlayerApp(ctk.CTk):
                 wave_k = _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine")
                 lfo_wave_k = _normalize_wave_type(getattr(st, "lfo_wave_type", wave_k), wave_k)
                 lines.append(self._t("detail_subtrack", index=st.index))
-                lines.append(self._t("detail_wave", wave=_wave_key_to_display(wave_k, self.language)))
+                _smix = max(0.0, min(0.9, _to_float(getattr(st, "sine_mix", 0.0), 0.0)))
+                _wave_disp = (
+                    ("Sine/Square" if self.language == "en" else "Sinus/Rechteck")
+                    if _smix > 0.0
+                    else _wave_key_to_display(wave_k, self.language)
+                )
+                lines.append(self._t("detail_wave", wave=_wave_disp))
                 lines.append(self._t("detail_lfo_wave", wave=_wave_key_to_display(lfo_wave_k, self.language)))
                 lines.append(f"  BF (Hz):   {st.bf if st.bf is not None else '-'}")
+                if _smix > 0.0:
+                    _spct = int(round(_smix * 100))
+                    lines.append(f"  Mix:       Sine {_spct}% / Square {100 - _spct}%")
                 lines.append(f"  Vol / C:   {st.vol} / {st.vol_c}")
                 if _to_float(st.vol_ramp_sec, 0.0) > 0.0:
                     lines.append(f"  Ramp->100: {_fmt_num(_to_float(st.vol_ramp_sec, 0.0))}s")
@@ -5648,7 +5981,9 @@ class EStimPlayerApp(ctk.CTk):
                     tr.name,
                 )
                 if eff_ton is not None or eff_toff is not None:
-                    lines.append(f"  Gate:      TOn={eff_ton}s, TOff={eff_toff}s")
+                    _att_val = _to_float(getattr(st, "t_att", 0.0), 0.0)
+                    _att_txt = f", Tatt={_fmt_num(_att_val)}s" if abs(_att_val) > 1e-9 else ""
+                    lines.append(f"  Gate:      TOn={eff_ton}s, TOff={eff_toff}s{_att_txt}")
                 if st.bfm_act:
                     lines.append(f"  BFM:       MF={st.bfm_mf} Hz, MD={st.bfm_md}")
                 if st.pam_act:
