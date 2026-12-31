@@ -4,7 +4,7 @@ A Python-based player and session editor with a `customtkinter` graphical interf
 
 ![alt text](https://github.com/sc44/E-Stim-Player/blob/main/e-stim_1.png)
 ![alt text](https://github.com/sc44/E-Stim-Player/blob/main/e-stim_2.png)
-
+![alt text](https://github.com/sc44/E-Stim-Player/blob/main/e-stim_3.png)
 
 ## Requirements and Installation
 
