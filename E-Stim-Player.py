@@ -48,7 +48,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "2.7"
+APP_VERSION = "2.9"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -89,7 +89,7 @@ AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
-        "app_title": "E-Stim Player 2.7",
+        "app_title": "E-Stim Player 2.9",
         "menu_file": "File",
         "menu_open_session": "Open Session...",
         "menu_create_session": "Create / Edit Session...",
@@ -227,7 +227,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Please enter a session name.",
     },
     "de": {
-        "app_title": "E-Stim Player 2.7",
+        "app_title": "E-Stim Player 2.9",
         "menu_file": "Datei",
         "menu_open_session": "Session öffnen...",
         "menu_create_session": "Session erstellen / bearbeiten...",
@@ -814,6 +814,7 @@ class SubtrackConfig:
     t_off: Optional[float] = None
     t_att: float = 0.0
     sine_mix: float = 0.0
+    vol_cap_pct: float = 100.0
     wave_type: str = "sine"
     lfo_wave_type: str = "sine"
     bfm_act: bool = False
@@ -936,6 +937,9 @@ def format_sexp_session(session: SessionConfig) -> str:
                 lines.append(f"  :sine_mix {_fmt_num(_sm_val)}")
             if abs(_to_float(st.t_att, 0.0)) > 1e-9:
                 lines.append(f"  :t_att {_fmt_num(_to_float(st.t_att, 0.0))}")
+            _cap_pct = _normalize_vol_cap_pct(getattr(st, "vol_cap_pct", 100.0))
+            if abs(_cap_pct - 100.0) > 1e-9:
+                lines.append(f"  :vol_cap_pct {_fmt_num(_cap_pct)}")
             if st.bfm_act:
                 lines.append(
                     f"  :bfm_act T  :bfm_mf {_fmt_num(_to_float(st.bfm_mf, 0.0))} "
@@ -1055,6 +1059,19 @@ def load_session_xml(filepath: str) -> SessionConfig:
                     _bf_pat = s_elem.find("BF_Pattern") if s_elem is not None else None
                     _sine_mix = _parse_smrtstim4_sine_mix(_bf_pat.attrib.get("Type") if _bf_pat is not None else None)
                     # --- SMRTSTIM4_SINESQUARE_MIX_END ---
+                    _vol_cap_raw = (
+                        get_tag("VolCapPct")
+                        or get_tag("VolCap")
+                        or get_tag("MaxVol")
+                        or s_elem.attrib.get("VolCapPct")
+                        or s_elem.attrib.get("vol_cap_pct")
+                    )
+                    if _vol_cap_raw is None:
+                        _vol_cap_pct = 100.0
+                    else:
+                        _cap_num = parse_german_float(_vol_cap_raw, 100.0) if isinstance(_vol_cap_raw, str) else _vol_cap_raw
+                        _coerce = globals().get("_coerce_loaded_vol_cap_pct") or _normalize_vol_cap_pct
+                        _vol_cap_pct = _coerce(_cap_num)
                     subtracks.append(
                         SubtrackConfig(
                             index=s_idx,
@@ -1074,6 +1091,7 @@ def load_session_xml(filepath: str) -> SessionConfig:
                             pam_act=parse_bool(get_tag("PAM_Act"), False),
                             pam_mf=parse_german_float(get_tag("PAM_MF"), 0.0),
                             pam_md=parse_german_float(get_tag("PAM_MD"), 0.0),
+                            vol_cap_pct=_vol_cap_pct,
                         )
                     )
 
@@ -1267,6 +1285,7 @@ def load_sexp_session(filepath: str) -> SessionConfig:
                             t_on=ton_val,
                             t_off=toff_val,
                             t_att=_to_float(ch_plist.get(":t_att", 0.0), 0.0),
+                            vol_cap_pct=_coerce_loaded_vol_cap_pct(ch_plist.get(":vol_cap_pct", ch_plist.get(":vol-cap-pct", 100.0))),
                             sine_mix=max(0.0, min(0.9, _to_float(ch_plist.get(":sine_mix", ch_plist.get(":sine-mix", 0.0)), 0.0))),
                             wave_type=wave_val,
                             lfo_wave_type=lfo_wave_val,
@@ -1325,6 +1344,7 @@ def _subtrack_to_dict(st: SubtrackConfig) -> dict[str, Any]:
         "t_on": _to_float(st.t_on, 0.0) if st.t_on is not None else None,
         "t_off": _to_float(st.t_off, 0.0) if st.t_off is not None else None,
         "t_att": _to_float(st.t_att, 0.0),
+        "vol_cap_pct": _normalize_vol_cap_pct(getattr(st, "vol_cap_pct", 100.0)),
         "sine_mix": _sine_mix,
         "wave_type": _normalize_wave_type(getattr(st, "wave_type", "sine"), "sine"),
         "lfo_wave_type": _normalize_wave_type(getattr(st, "lfo_wave_type", "sine"), "sine"),
@@ -1336,6 +1356,14 @@ def _subtrack_to_dict(st: SubtrackConfig) -> dict[str, Any]:
         "pam_md": _to_float(st.pam_md, 0.0),
     }
 
+
+def _coerce_loaded_vol_cap_pct(val) -> float:
+    pct = _normalize_vol_cap_pct(val)
+    # Nur rohe Ratio-Zahlen (ohne '%') aus Alt-Dateien anheben: 1.0 -> 100.0, 0.8 -> 80.0
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if 0.0 < float(val) <= 1.0:
+            return 100.0 if float(val) == 1.0 else round(float(val) * 100.0, 4)
+    return pct
 
 def _subtrack_from_json_dict(raw_st: dict[str, Any], fallback_idx: int) -> SubtrackConfig:
     bf_raw = raw_st.get("bf", raw_st.get("BF"))
@@ -1357,6 +1385,7 @@ def _subtrack_from_json_dict(raw_st: dict[str, Any], fallback_idx: int) -> Subtr
         t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
         t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
         t_att=_to_float(raw_st.get("t_att", raw_st.get("TAtt", 0.0)), 0.0),
+        vol_cap_pct=_coerce_loaded_vol_cap_pct(raw_st.get("vol_cap_pct", raw_st.get("vol_cap", 100.0))),
         sine_mix=max(0.0, min(0.9, _to_float(raw_st.get("sine_mix", 0.0), 0.0))),
         wave_type=wave_val,
         lfo_wave_type=lfo_val,
@@ -1860,19 +1889,22 @@ class SmartStimSynthesizer:
             st_sine_mix = max(0.0, min(0.9, _to_float(getattr(st, "sine_mix", 0.0), 0.0)))
             st_vol_c = _to_float(st.vol_c, 0.0)
             ramp_sec = max(0.0, _to_float(st.vol_ramp_sec, 0.0))
+            _ramp_cap_pct = _normalize_vol_cap_pct(getattr(st, "vol_cap_pct", 100.0))
+            _ramp_cap_ratio = _ramp_cap_pct / 100.0
 
             if abs(st_vol_c) > 1e-9:
-                vol_pct_arr = np.clip(vol_start_pct + st_vol_c * t_arr, 0.0, 100.0)
-                vol_arr = vol_pct_arr / 100.0
+                vol_pct_arr = np.clip(vol_start_pct + st_vol_c * t_arr, 0.0, _ramp_cap_pct)
+                vol_arr = np.minimum(vol_pct_arr / 100.0, _ramp_cap_ratio)
             elif ramp_sec > 0.0:
                 progress_ramp = np.clip(t_arr / ramp_sec, 0.0, 1.0)
+                start_ratio = min(vol_start_pct / 100.0, _ramp_cap_ratio)
                 vol_arr = np.clip(
-                    (vol_start_pct / 100.0) + (1.0 - (vol_start_pct / 100.0)) * progress_ramp,
+                    start_ratio + (_ramp_cap_ratio - start_ratio) * progress_ramp,
                     0.0,
-                    1.0,
+                    _ramp_cap_ratio,
                 )
             else:
-                vol_arr = np.full(safe_frames, vol_start_pct / 100.0, dtype=np.float64)
+                vol_arr = np.full(safe_frames, min(vol_start_pct / 100.0, _ramp_cap_ratio), dtype=np.float64)
 
             gate = np.ones(safe_frames, dtype=np.float64)
             _gate_flag = bool(getattr(self, 'gate_allass2_smrtstim4', False)) if 'self' in locals() else bool(globals().get('_ACTIVE_GATE_ALLASS2_SMRTSTIM4', False))
@@ -1945,9 +1977,11 @@ class SmartStimSynthesizer:
                 else:
                     carrier = carrier * pam_gain
 
+            _cap_ratio = _normalize_vol_cap_pct(getattr(st, "vol_cap_pct", 100.0)) / 100.0
             att_env = _build_t_att_envelope(t_arr, getattr(st, "t_att", 0.0), t_on_sec=0.0)
             gate = gate * att_env
-            raw_signal = carrier * gate * vol_arr * 0.25
+            eff_vol_arr = np.minimum(vol_arr, _cap_ratio)
+            raw_signal = carrier * gate * eff_vol_arr * 0.25
             raw_output[:, ch] = _to_float32_stereo(np.column_stack((raw_signal, raw_signal)), safe_frames)[:, 0]
 
         clean_raw = _to_float32_stereo(raw_output, safe_frames)
@@ -2339,6 +2373,34 @@ def _editor_label_to_sine_mix(label: str) -> float:
     return max(0.0, min(0.9, int(digits) / 100.0))
 
 
+
+_VOL_CAP_PCT_VALUES = ["100%", "90%", "80%", "70%", "60%", "50%", "40%", "30%", "20%", "10%"]
+
+def _normalize_vol_cap_pct(val) -> float:
+    if val is None or isinstance(val, bool):
+        return 100.0
+    if isinstance(val, str):
+        cleaned = val.strip().rstrip("%").replace(",", ".")
+        if not cleaned:
+            return 100.0
+        val = cleaned
+    try:
+        v = float(_to_float(val, 100.0))
+    except (TypeError, ValueError):
+        return 100.0
+    if v != v or v in (float("inf"), float("-inf")):
+        return 100.0
+    return max(0.0, min(100.0, v))
+
+def _vol_cap_to_editor_label(pct) -> str:
+    v = _normalize_vol_cap_pct(pct)
+    nearest = min((int(x[:-1]) for x in _VOL_CAP_PCT_VALUES), key=lambda n: abs(n - v))
+    return f"{nearest}%"
+
+def _editor_label_to_vol_cap_pct(label: str) -> float:
+    digits = "".join(ch for ch in str(label or "") if ch.isdigit())
+    return _normalize_vol_cap_pct(digits if digits else 100.0)
+
 class _ChannelEditorCard(ctk.CTkFrame):
     """Form card for configuring a single S-Expression channel (:CHANNEL 0 / 1)."""
 
@@ -2382,6 +2444,14 @@ class _ChannelEditorCard(ctk.CTkFrame):
         self.combo_sine_mix = ctk.CTkComboBox(self, values=mix_values, width=150, state="readonly")
         self.combo_sine_mix.set(mix_values[0])
         self.combo_sine_mix.grid(row=4, column=5, padx=(0, 10), pady=4, sticky="ew")
+        self._cap_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self._cap_frame.grid(row=2, column=4, columnspan=2, padx=(10, 10), pady=3, sticky="w")
+        self.lbl_vol_cap = ctk.CTkLabel(self._cap_frame, text=("Max Vol:" if lang == "en" else "Max-Vol:"))
+        self.lbl_vol_cap.pack(side="left", padx=(0, 4))
+        self.combo_vol_cap = ctk.CTkComboBox(self._cap_frame, values=_VOL_CAP_PCT_VALUES, width=86, state="readonly")
+        self.combo_vol_cap.set("100%")
+        self.combo_vol_cap.pack(side="left")
+
         self.chk_bfm = ctk.CTkCheckBox(self, text=tr_text(lang, "creator_bfm_act"), command=self._sync_states)
         self.chk_bfm.grid(row=5, column=0, columnspan=2, padx=10, pady=4, sticky="w")
 
@@ -2437,6 +2507,12 @@ class _ChannelEditorCard(ctk.CTkFrame):
         self._set_entry(self.entry_vol, _fmt_num(max(0.0, min(100.0, vol_disp))))
         self._set_entry(self.entry_volc, _fmt_num(_to_float(st.vol_c, 0.0)))
         self._set_entry(self.entry_vol_ramp, _fmt_num(max(0.0, _to_float(st.vol_ramp_sec, 0.0))))
+        if hasattr(self, "combo_vol_cap") and callable(globals().get("_vol_cap_to_editor_label")):
+            try:
+                _cap_pct = _normalize_vol_cap_pct(getattr(st, "vol_cap_pct", 100.0))
+                self.combo_vol_cap.set(_vol_cap_to_editor_label(_cap_pct))
+            except Exception:
+                pass
         eff_ton, eff_toff = st.t_on, st.t_off
         self._set_entry(self.entry_ton, _fmt_num(_to_float(eff_ton, 0.0)) if eff_ton is not None else "")
         self._set_entry(self.entry_toff, _fmt_num(_to_float(eff_toff, 0.0)) if eff_toff is not None else "")
@@ -2490,6 +2566,7 @@ class _ChannelEditorCard(ctk.CTkFrame):
             pam_mf=_to_float(self.entry_pam_mf.get().strip(), 0.0),
             pam_md=_to_float(self.entry_pam_md.get().strip(), 0.0),
             t_att=_to_float(self.entry_t_att.get().strip(), 0.0) if hasattr(self, "entry_t_att") else 0.0,
+            vol_cap_pct=(_editor_label_to_vol_cap_pct(self.combo_vol_cap.get()) if hasattr(self, "combo_vol_cap") else 100.0),
         )
 
 
@@ -2624,6 +2701,8 @@ class SessionCreatorDialog(ctk.CTkToplevel):
         self.card_ch0.grid(row=1, column=0, columnspan=6, padx=6, pady=6, sticky="ew")
 
         self.card_ch1 = _ChannelEditorCard(right_pane, self._t("creator_ch1"), self.lang)
+        self.card_ch0._on_vol_cap_change = lambda _card, val: self._apply_live_vol_cap(0, val)
+        self.card_ch1._on_vol_cap_change = lambda _card, val: self._apply_live_vol_cap(1, val)
         self.card_ch1.grid(row=2, column=0, columnspan=6, padx=6, pady=6, sticky="ew")
 
         ctk.CTkButton(
@@ -2719,6 +2798,29 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             text_color="#2ecc71",
         )
 
+    def _apply_live_vol_cap(self, ch: int, pct: float):
+        cap_val = _normalize_vol_cap_pct(pct)
+        tracks = getattr(self, "_tracks", None) or []
+        idx = getattr(self, "_selected_idx", 0)
+        if 0 <= idx < len(tracks):
+            tr = tracks[idx]
+            subs = getattr(tr, "subtracks", None) or []
+            if ch < len(subs):
+                subs[ch].vol_cap_pct = cap_val
+        for attr in ("master", "parent", "app", "player"):
+            owner = getattr(self, attr, None)
+            session = getattr(owner, "session", None) if owner is not None else None
+            s_tracks = getattr(session, "tracks", None) or []
+            if 0 <= idx < len(s_tracks):
+                s_subs = getattr(s_tracks[idx], "subtracks", None) or []
+                if ch < len(s_subs):
+                    s_subs[ch].vol_cap_pct = cap_val
+            for clip_attr in ("active_clip", "_active_clip", "current_clip"):
+                clip = getattr(owner, clip_attr, None) if owner is not None else None
+                c_subs = getattr(getattr(clip, "track", None), "subtracks", None) or []
+                if ch < len(c_subs):
+                    c_subs[ch].vol_cap_pct = cap_val
+
     def _save_dialog_size(self):
         try:
             self.update_idletasks()
@@ -2726,6 +2828,8 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             h = int(self.winfo_height())
         except Exception:
             return
+            if hasattr(self, "combo_vol_cap"):
+                self.combo_vol_cap.set(_vol_cap_to_editor_label(getattr(st, "vol_cap_pct", 100.0)))
         if w < 560 or h < 440:
             return
         self.player_app.creator_width = w
@@ -2814,6 +2918,8 @@ class SessionCreatorDialog(ctk.CTkToplevel):
             new_att = getattr(new_st, "t_att", 0.0)
             if (new_att is None or abs(float(new_att)) <= 1e-12) and old_att not in (None, 0, 0.0):
                 setattr(new_st, "t_att", old_att)
+        if hasattr(new_st, "vol_cap_pct"):
+            setattr(new_st, "vol_cap_pct", _normalize_vol_cap_pct(getattr(new_st, "vol_cap_pct", 100.0)))
         return new_st
     def _store_form_to_track(self, idx: int):
         if not (0 <= idx < len(self._tracks)):
@@ -3941,6 +4047,7 @@ class SessionCreatorDialog(ctk.CTkToplevel):
                                     t_on=_to_float(ton_raw, 0.0) if ton_raw is not None else None,
                                     t_off=_to_float(toff_raw, 0.0) if toff_raw is not None else None,
                                     t_att=_to_float(ch_plist.get(":t_att", 0.0), 0.0),
+                            vol_cap_pct=_coerce_loaded_vol_cap_pct(ch_plist.get(":vol_cap_pct", ch_plist.get(":vol-cap-pct", 100.0))),
                                     sine_mix=max(0.0, min(0.9, _to_float(ch_plist.get(":sine_mix", ch_plist.get(":sine-mix", 0.0)), 0.0))),
                                     wave_type=wave_val,
                                     lfo_wave_type=lfo_wave_val,
@@ -4641,6 +4748,7 @@ class EStimPlayerApp(ctk.CTk):
         self._last_settings_save = 0.0
         self.loop_mode = _normalize_loop_key(loaded["loop_mode"], "off")
         self.current_track_idx = 0
+        self._reset_detail_vol_cache()
         self.track_elapsed = 0.0
         self._latest_meter_levels = (0.0, 0.0)
         self._latest_lr_vol_pct = (0.0, 0.0)
@@ -4808,6 +4916,23 @@ class EStimPlayerApp(ctk.CTk):
         except Exception:
             pass
 
+    def _active_vol_caps_pct(self) -> tuple[float, float]:
+        tr = getattr(self, "current_track", None) or getattr(self, "_current_track", None)
+        if tr is None:
+            session = getattr(self, "session", None)
+            tracks = getattr(session, "tracks", None) or []
+            idx = int(getattr(self, "current_track_idx", 0) or 0)
+            if 0 <= idx < len(tracks):
+                tr = tracks[idx]
+        subs = getattr(tr, "subtracks", None) or []
+        cap_l = _normalize_vol_cap_pct(getattr(subs[0], "vol_cap_pct", 100.0)) if len(subs) > 0 else 100.0
+        cap_r = _normalize_vol_cap_pct(getattr(subs[1], "vol_cap_pct", 100.0)) if len(subs) > 1 else cap_l
+        return cap_l, cap_r
+
+    def _reset_detail_vol_cache(self):
+        self._last_detail_vol_l = "  0.00"
+        self._last_detail_vol_r = "  0.00"
+
     def _sync_detail_box_lr_vol(self, left_pct: float, right_pct: float):
         box = getattr(self, "detail_box", None)
         if box is None:
@@ -4826,6 +4951,12 @@ class EStimPlayerApp(ctk.CTk):
                 vol_factor = float(globals().get('FLAC_VOL_METER_FACTOR', 1.0))
                 l_v = max(0.0, min(100.0, l_v * meter_gain * vol_factor))
                 r_v = max(0.0, min(100.0, r_v * meter_gain * vol_factor))
+            cap_l, cap_r = self._active_vol_caps_pct()
+            l_v = min(l_v, cap_l)
+            r_v = min(r_v, cap_r)
+            cap_l, cap_r = self._active_vol_caps_pct()
+            l_v = min(l_v, cap_l)
+            r_v = min(r_v, cap_r)
             self._last_detail_vol_l = f"{l_v:6.2f}"
             self._last_detail_vol_r = f"{r_v:6.2f}"
             l_line = f"  Vol L: {self._last_detail_vol_l}"
@@ -5271,7 +5402,8 @@ class EStimPlayerApp(ctk.CTk):
 
     def _set_seek_ui(self, ratio: float):
         clamped = max(0.0, min(1.0, _to_float(ratio, 0.0)))
-        self.progress.set(clamped)
+        if getattr(self, "progress", None) is not None:
+            self.progress.set(clamped)
         self._syncing_seek_slider = True
         try:
             self.slider_seek.set(clamped)
@@ -5282,8 +5414,8 @@ class EStimPlayerApp(ctk.CTk):
         if self._syncing_seek_slider:
             return
         clamped = max(0.0, min(1.0, _to_float(val, 0.0)))
-        self.progress.set(clamped)
-
+        if getattr(self, "progress", None) is not None:
+            self.progress.set(clamped)
         with self._lock:
             session = self.session
             t_idx = _to_int(self.current_track_idx, 0)
@@ -5705,18 +5837,16 @@ class EStimPlayerApp(ctk.CTk):
         prog_frame.grid(row=3, column=0, padx=16, pady=(8, 16), sticky="ew")
         prog_frame.grid_columnconfigure(0, weight=1)
 
-        self.progress = ctk.CTkProgressBar(master=prog_frame)
-        self.progress.set(0.0)
-        self.progress.grid(row=0, column=0, padx=12, pady=(10, 2), sticky="ew")
-
+        if getattr(self, "progress", None) is not None:
+            self.progress.set(0.0)
         self.slider_seek = ctk.CTkSlider(
             master=prog_frame, from_=0.0, to=1.0, number_of_steps=1000, command=self.on_seek_change
         )
         self.slider_seek.set(0.0)
-        self.slider_seek.grid(row=1, column=0, padx=10, pady=(2, 4), sticky="ew")
+        self.slider_seek.grid(row=0, column=0, padx=10, pady=(8, 4), sticky="ew")
 
         session_prog_row = ctk.CTkFrame(master=prog_frame, fg_color="transparent")
-        session_prog_row.grid(row=2, column=0, padx=12, pady=(2, 4), sticky="ew")
+        session_prog_row.grid(row=1, column=0, padx=12, pady=(2, 4), sticky="ew")
         session_prog_row.grid_columnconfigure(1, weight=1)
 
         self.lbl_session_progress = ctk.CTkLabel(
@@ -5732,7 +5862,7 @@ class EStimPlayerApp(ctk.CTk):
         self.session_progress.grid(row=0, column=1, sticky="ew")
 
         self.lbl_status = ctk.CTkLabel(master=prog_frame, text=self._t("status_ready"), anchor="w")
-        self.lbl_status.grid(row=3, column=0, padx=12, pady=(0, 10), sticky="ew")
+        self.lbl_status.grid(row=2, column=0, padx=12, pady=(0, 10), sticky="ew")
 
         self.track_buttons: List[ctk.CTkButton] = []
         self.after(80, lambda: _ctk6_sync_dark_panels(self))
@@ -5967,6 +6097,9 @@ class EStimPlayerApp(ctk.CTk):
                     _spct = int(round(_smix * 100))
                     lines.append(f"  Mix:       Sine {_spct}% / Square {100 - _spct}%")
                 lines.append(f"  Vol / C:   {st.vol} / {st.vol_c}")
+                _cap_pct = _normalize_vol_cap_pct(getattr(st, "vol_cap_pct", 100.0))
+                if _cap_pct < 99.9:
+                    lines.append(f"  Max-Vol:   {_fmt_num(_cap_pct)}%")
                 if _to_float(st.vol_ramp_sec, 0.0) > 0.0:
                     lines.append(f"  Ramp->100: {_fmt_num(_to_float(st.vol_ramp_sec, 0.0))}s")
                 eff_ton, eff_toff = st.t_on, st.t_off
@@ -6092,6 +6225,7 @@ class EStimPlayerApp(ctk.CTk):
     def on_pause_click(self):
         with self._lock:
             self.is_playing = False
+            self._reset_detail_vol_cache()
             self._latest_meter_levels = (0.0, 0.0)
         self._persist_current_settings()
         self.vu_meter.reset()
@@ -6111,6 +6245,7 @@ class EStimPlayerApp(ctk.CTk):
     def on_stop_click(self, reset_track: bool = False):
         with self._lock:
             self.is_playing = False
+            self._reset_detail_vol_cache()
             self.track_elapsed = 0.0
             self._seek_requested = True
             self._gapless_transition = False
@@ -6222,6 +6357,7 @@ class EStimPlayerApp(ctk.CTk):
                             continue
                         with self._lock:
                             self.is_playing = False
+                            self._reset_detail_vol_cache()
                             self.current_track_idx = 0
                             self.track_elapsed = 0.0
                             self._seek_requested = False
@@ -6431,6 +6567,7 @@ class EStimPlayerApp(ctk.CTk):
         except Exception as exc:
             with self._lock:
                 self.is_playing = False
+                self._reset_detail_vol_cache()
                 self._latest_meter_levels = (0.0, 0.0)
             diag = self._t(
                 "status_audio_error",
