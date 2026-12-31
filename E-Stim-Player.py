@@ -48,7 +48,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "2.9"
+APP_VERSION = "3.0"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -89,7 +89,7 @@ AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
-        "app_title": "E-Stim Player 2.9",
+        "app_title": "E-Stim Player 3.0",
         "menu_file": "File",
         "menu_open_session": "Open Session...",
         "menu_create_session": "Create / Edit Session...",
@@ -227,7 +227,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Please enter a session name.",
     },
     "de": {
-        "app_title": "E-Stim Player 2.9",
+        "app_title": "E-Stim Player 3.0",
         "menu_file": "Datei",
         "menu_open_session": "Session öffnen...",
         "menu_create_session": "Session erstellen / bearbeiten...",
@@ -5941,6 +5941,16 @@ class EStimPlayerApp(ctk.CTk):
         self.lbl_status.configure(text=msg)
 
     def on_open_file(self):
+        # Button für versteckte Dateien im Tk-Dateidialog aktivieren
+        try:
+            try:
+                self.tk.call("tk_getOpenFile", "-foobarbaz")
+            except tk.TclError:
+                pass
+            self.tk.call("set", "::tk::dialog::file::showHiddenBtn", "1")
+            self.tk.call("set", "::tk::dialog::file::showHiddenVar", "0")
+        except Exception:
+            pass
         if hasattr(self, "on_stop_click") and not getattr(self, "_stopping_for_open_dialog", False):
             self._stopping_for_open_dialog = True
             try:
@@ -6584,6 +6594,32 @@ class EStimPlayerApp(ctk.CTk):
         finally:
             _close_clip()
 
+
+def _install_ctk_scrollable_str_widget_guard():
+    cls = getattr(ctk, "CTkScrollableFrame", None)
+    orig = getattr(cls, "_check_if_valid_scroll", None)
+    if cls is None or not callable(orig):
+        return
+    if getattr(cls, "_codex_str_widget_guard", False):
+        return
+
+    def _guarded_check_if_valid_scroll(self, widget):
+        if isinstance(widget, str):
+            try:
+                widget = self.nametowidget(widget)
+            except Exception:
+                return False
+        if widget is None or not hasattr(widget, "master"):
+            return False
+        try:
+            return orig(self, widget)
+        except AttributeError:
+            return False
+
+    cls._check_if_valid_scroll = _guarded_check_if_valid_scroll
+    cls._codex_str_widget_guard = True
+
+_install_ctk_scrollable_str_widget_guard()
 
 if __name__ == "__main__":
     default_path = ""
