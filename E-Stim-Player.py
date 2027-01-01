@@ -48,7 +48,7 @@ try:
 except ImportError:
     sf = None
 
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
 APP_CREATOR = "sc44"
 VALID_LOOP_KEYS = ("off", "track", "session")
 VALID_LANGUAGES = ("en", "de")
@@ -89,7 +89,7 @@ AUDIO_FILE_EXTENSIONS = (".flac", ".wav", ".ogg")
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
-        "app_title": "E-Stim Player 3.0",
+        "app_title": "E-Stim Player 3.1",
         "menu_file": "File",
         "menu_open_session": "Open Session...",
         "menu_create_session": "Create / Edit Session...",
@@ -227,7 +227,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "creator_err_name": "Please enter a session name.",
     },
     "de": {
-        "app_title": "E-Stim Player 3.0",
+        "app_title": "E-Stim Player 3.1",
         "menu_file": "Datei",
         "menu_open_session": "Session öffnen...",
         "menu_create_session": "Session erstellen / bearbeiten...",
@@ -607,7 +607,7 @@ def get_session_export_dir(base_dir: str, session_name: str) -> str:
 
 
 def get_settings_path() -> str:
-    config_dir = os.path.join(os.path.expanduser("~"), ".config", "E-Stim")
+    config_dir = os.path.join(os.path.expanduser("~"), ".config", "estim")
     os.makedirs(config_dir, exist_ok=True)
     return os.path.join(config_dir, "settings.json")
 
@@ -4158,8 +4158,8 @@ class AboutDialog(ctk.CTkToplevel):
         super().__init__(master=master)
         self.lang = language if language in VALID_LANGUAGES else "en"
         self.title(tr_text(self.lang, "about_title"))
-        self.geometry("420x200")
-        self.minsize(400, 200)
+        self.geometry("420x210")
+        self.minsize(420, 210)
         self.resizable(True, True)
         self.transient(master)
         self.grab_set()
@@ -4386,6 +4386,68 @@ class SettingsDialog(ctk.CTkToplevel):
             text=tr_text(self.lang, "settings_btn_save"),
             command=self._save_and_apply,
         ).grid(row=0, column=1, padx=(6, 0), sticky="ew")
+        if not hasattr(self, "_centered_once"):
+            self._centered_once = False
+        def _center_over_parent(win_w: int, win_h: int) -> tuple[int, int]:
+            parent = getattr(self, "player_app", None)
+            try:
+                if parent is not None and parent.winfo_exists():
+                    parent.update_idletasks()
+                    pw = parent.winfo_width()
+                    ph = parent.winfo_height()
+                    px = parent.winfo_rootx()
+                    py = parent.winfo_rooty()
+                    if pw > 100 and ph > 100:
+                        pos_x = px + (pw - win_w) // 2
+                        pos_y = py + (ph - win_h) // 2
+                    else:
+                        raise ValueError("Parent geometry not ready")
+                else:
+                    raise ValueError("No parent")
+            except Exception:
+                sw = max(win_w, self.winfo_screenwidth())
+                sh = max(win_h, self.winfo_screenheight())
+                pos_x = (sw - win_w) // 2
+                pos_y = (sh - win_h) // 2
+            max_x = max(0, self.winfo_screenwidth() - win_w)
+            max_y = max(0, self.winfo_screenheight() - win_h)
+            return max(0, min(pos_x, max_x)), max(0, min(pos_y, max_y))
+        def _on_first_map(event=None):
+            if self._centered_once or not self.winfo_exists():
+                return
+            self._centered_once = True
+            self.update_idletasks()
+            w = max(self.winfo_width(), getattr(self, "_last_dialog_w", 844))
+            h = max(self.winfo_height(), getattr(self, "_last_dialog_h", 526))
+            pos_x, pos_y = _center_over_parent(w, h)
+            self.geometry(f"{w}x{h}+{pos_x}+{pos_y}")
+        def _fit_dialog_geometry():
+            if not self.winfo_exists():
+                return
+            self.update_idletasks()
+            base_w = max(680, _to_int(getattr(self.player_app, "settings_width", 844), 844))
+            base_h = max(520, _to_int(getattr(self.player_app, "settings_height", 526), 526))
+            req_w = max(base_w, self.winfo_reqwidth() + 24)
+            req_h = max(base_h, self.winfo_reqheight() + 24)
+            screen_w = max(680, self.winfo_screenwidth() - 80)
+            screen_h = max(520, self.winfo_screenheight() - 100)
+            fit_w = min(req_w, screen_w)
+            fit_h = min(req_h, screen_h)
+            min_w = min(560, fit_w)
+            min_h = min(520, fit_h)
+            self.minsize(min_w, min_h)
+            if not self._centered_once:
+                pos_x, pos_y = _center_over_parent(fit_w, fit_h)
+                self._centered_once = True
+            else:
+                cur_x, cur_y = self.winfo_x(), self.winfo_y()
+                pos_x = cur_x if cur_x > 1 else 0
+                pos_y = cur_y if cur_y > 1 else 0
+            self.geometry(f"{fit_w}x{fit_h}+{pos_x}+{pos_y}")
+            self._last_dialog_w = fit_w
+            self._last_dialog_h = fit_h
+        self.bind("<Map>", _on_first_map, add="+")
+        self.after_idle(_fit_dialog_geometry)
 
     def _fill_current_size(self):
         self.entry_width.delete(0, "end")
@@ -4494,10 +4556,10 @@ class SettingsDialog(ctk.CTkToplevel):
             w, h = 0, 0
         if w < 560:
             w = getattr(self, "_last_dialog_w", getattr(app, "settings_width", 680))
-        if h < 440:
-            h = getattr(self, "_last_dialog_h", getattr(app, "settings_height", 465))
+        if h < 520:
+            h = getattr(self, "_last_dialog_h", getattr(app, "settings_height", 600))
         app.settings_width = max(560, int(w))
-        app.settings_height = max(440, int(h))
+        app.settings_height = max(520, int(h))
         if hasattr(app, "_persist_current_settings"):
             app._persist_current_settings()
 
@@ -5342,7 +5404,10 @@ class EStimPlayerApp(ctk.CTk):
             start_dc = bool(self.start_on_double_click)
         self.slider_vol.set(self.master_vol)
         self.lbl_vol.configure(text=f"Vol: {int(round(self.master_vol * 100))}%")
-        self.geometry(f"{_to_int(width, 900)}x{_to_int(height, 620)}")
+        self.update_idletasks()
+        _cur_x, _cur_y = self.winfo_x(), self.winfo_y()
+        _pos_suffix = f"+{max(0, _cur_x)}+{max(0, _cur_y)}" if (_cur_x > 1 or _cur_y > 1) else ""
+        self.geometry(f"{_to_int(width, 900)}x{_to_int(height, 620)}{_pos_suffix}")
         self._apply_language_to_ui()
         self._rebind_track_buttons()
         s_w = max(560, _to_int(getattr(self, "settings_width", 680), 680))
